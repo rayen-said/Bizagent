@@ -152,3 +152,51 @@ func TestNoIconsModeEmitsStrictly7BitASCII(t *testing.T) {
 		}
 	}
 }
+
+func TestSpendWarningAndCutoffPinnedBannerAndStatusBadge(t *testing.T) {
+	m := NewModel(ModelOptions{
+		Provider:       "openai",
+		FastModel:      "gpt-4o-mini",
+		DailyCapUSD:    5.0,
+		NoIcons:        true,
+		DarkBackground: true,
+	})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 96, Height: 28})
+	m = next.(Model)
+
+	warnRaw, _ := json.Marshal(client.SpendWarningPayload{
+		Severity:             "warning",
+		Period:               "call",
+		EstimatedCallCostUSD: 0.18,
+		CurrentSpendUSD:      1.0,
+		CapUSD:               5.0,
+		Message:              "Expensive call warning: estimated ~$0.1800",
+	})
+	next, _ = m.Update(sseEventMsg{envelope: client.SSEEnvelope{Type: "spend_warning", Payload: warnRaw}})
+	m = next.(Model)
+
+	warnView := m.View()
+	if !strings.Contains(warnView, "SPEND WARNING [CALL]") || !strings.Contains(warnView, "[WARN]") {
+		t.Fatalf("expected pinned spend warning banner and [WARN] badge, got:\n%s", warnView)
+	}
+	for _, r := range warnView {
+		if r > 127 {
+			t.Fatalf("non-ASCII rune %U in --no-icons spend warning view", r)
+		}
+	}
+
+	cutoffRaw, _ := json.Marshal(client.SpendWarningPayload{
+		Severity:        "cutoff_blocked",
+		Period:          "daily",
+		CurrentSpendUSD: 5.0,
+		CapUSD:          5.0,
+		Message:         "Daily BYOK spend cap ($5.00) reached.",
+	})
+	next, _ = m.Update(sseEventMsg{envelope: client.SSEEnvelope{Type: "spend_warning", Payload: cutoffRaw}})
+	m = next.(Model)
+
+	cutoffView := m.View()
+	if !strings.Contains(cutoffView, "SPEND CUTOFF [DAILY]") || !strings.Contains(cutoffView, "[CAP]") {
+		t.Fatalf("expected pinned spend cutoff banner and [CAP] badge, got:\n%s", cutoffView)
+	}
+}

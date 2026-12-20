@@ -126,6 +126,7 @@ class BYOKCredentials(BaseModel):
     tier_reasoning_model: str | None = None
     daily_cap_usd: float = Field(default=5.0, ge=0.0)
     monthly_cap_usd: float = Field(default=50.0, ge=0.0)
+    expensive_call_threshold_usd: float = Field(default=0.10, ge=0.0)
 
     @model_validator(mode="after")
     def _validate_and_fill_defaults(self) -> BYOKCredentials:

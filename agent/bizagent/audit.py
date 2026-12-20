@@ -238,6 +238,29 @@ class BudgetCheckResult:
     warning: SpendWarningPayload | None = None
 
 
+def estimate_pre_call_cost_usd(
+    creds: BYOKCredentials,
+    model_name: str,
+    tier: ModelTier,
+    *,
+    prompt_chars: int,
+    history_tokens: int = 0,
+    system_chars: int = 1200,
+) -> float:
+    """Conservatively estimate upcoming LLM call cost before dispatching tokens."""
+    if creds.provider == "ollama":
+        return 0.0
+    est_input = max(1, int(history_tokens) + ((max(0, prompt_chars) + max(0, system_chars)) // 4))
+    est_output = max(512, min(4096, max(256, est_input // 2)))
+    return estimate_cost_usd(
+        creds.provider,
+        model_name,
+        est_input,
+        est_output,
+        tier=tier,
+    )
+
+
 class SpendTracker:
     """Tracks PydanticAI RunUsage costs and enforces daily/monthly BYOK spend caps."""
 
@@ -346,7 +369,72 @@ class SpendTracker:
                 ),
             )
 
+        # Pre-call expensive single-call warning (P4.2)
+        exp_threshold = creds.expensive_call_threshold_usd
+        if creds.daily_cap_usd > 0:
+            exp_threshold = min(exp_threshold, 0.25 * creds.daily_cap_usd) if exp_threshold > 0 else 0.25 * creds.daily_cap_usd
+        if estimated_call_cost_usd > 0 and exp_threshold > 0 and estimated_call_cost_usd >= exp_threshold:
+            return BudgetCheckResult(
+                allowed=True,
+                warning=SpendWarningPayload(
+                    severity="warning",
+                    period="call",
+                    estimated_call_cost_usd=estimated_call_cost_usd,
+                    current_spend_usd=daily_spend,
+                    cap_usd=creds.daily_cap_usd,
+                    message=(
+                        f"Expensive call warning: estimated ~${estimated_call_cost_usd:.4f} "
+                        f"(daily spend ${daily_spend:.4f} / ${creds.daily_cap_usd:.2f})."
+                    ),
+                ),
+            )
+
         return BudgetCheckResult(allowed=True)
+
+    def check_post_call_cutoff(
+        self,
+        creds: BYOKCredentials,
+        *,
+        session_id: str | None = None,
+        run_id: str | None = None,
+    ) -> SpendWarningPayload | None:
+        """Emit a cutoff alert immediately if actual cumulative spend reached daily/monthly caps."""
+        if creds.provider == "ollama":
+            return None
+        daily_spend, monthly_spend = self.store.get_spend_totals()
+        if creds.daily_cap_usd > 0 and daily_spend >= creds.daily_cap_usd:
+            self.audit.log_spend_cutoff(
+                session_id=session_id,
+                run_id=run_id,
+                period="daily",
+                current_spend_usd=daily_spend,
+                cap_usd=creds.daily_cap_usd,
+            )
+            return SpendWarningPayload(
+                severity="cutoff_blocked",
+                period="daily",
+                estimated_call_cost_usd=0.0,
+                current_spend_usd=daily_spend,
+                cap_usd=creds.daily_cap_usd,
+                message=f"Daily BYOK spend cap (${creds.daily_cap_usd:.2f}) reached; further external calls are blocked.",
+            )
+        if creds.monthly_cap_usd > 0 and monthly_spend >= creds.monthly_cap_usd:
+            self.audit.log_spend_cutoff(
+                session_id=session_id,
+                run_id=run_id,
+                period="monthly",
+                current_spend_usd=monthly_spend,
+                cap_usd=creds.monthly_cap_usd,
+            )
+            return SpendWarningPayload(
+                severity="cutoff_blocked",
+                period="monthly",
+                estimated_call_cost_usd=0.0,
+                current_spend_usd=monthly_spend,
+                cap_usd=creds.monthly_cap_usd,
+                message=f"Monthly BYOK spend cap (${creds.monthly_cap_usd:.2f}) reached; further external calls are blocked.",
+            )
+        return None
 
     def summarize_usage(
         self,

@@ -158,6 +158,10 @@ func newRunCmd(rootOpts *RootOptions) *cobra.Command {
 								p.Provider, p.Model, p.Tier, p.TotalTokens, p.RunCostUSD, p.DailySpendUSD, p.DailyCapUSD)
 						}
 					}
+				case "spend_warning":
+					if p, decErr := client.DecodePayload[client.SpendWarningPayload](env); decErr == nil && !jsonOutput {
+						fmt.Fprintf(errOut, "[spend-%s] (%s) %s\n", p.Severity, p.Period, p.Message)
+					}
 				case "run_failed":
 					if p, decErr := client.DecodePayload[client.RunFailedPayload](env); decErr == nil {
 						return fmt.Errorf("run failed (%s): %s", p.Code, p.Message)

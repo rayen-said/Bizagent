@@ -104,6 +104,7 @@ type Model struct {
 	streamCancel context.CancelFunc
 	activeTool   string
 	spendWarning string
+	spendAlert   *client.SpendWarningPayload
 	lastErr      string
 	tier1Modal   *Tier1Modal
 	tier2Modal   *Tier2Modal
@@ -293,6 +294,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.input.SetValue("")
 			m.lastErr = ""
 			m.spendWarning = ""
+			m.spendAlert = nil
 			m.entries = append(m.entries, ChatEntry{Role: "user", Content: prompt})
 			m.entries = append(m.entries, ChatEntry{Role: "assistant", Content: "", Streaming: true})
 			m.streaming = true
@@ -469,6 +471,8 @@ func (m *Model) handleSSEEvent(env client.SSEEnvelope) {
 	case "spend_warning":
 		if p, err := client.DecodePayload[client.SpendWarningPayload](env); err == nil {
 			m.spendWarning = p.Message
+			copied := p
+			m.spendAlert = &copied
 		}
 
 	case "context_compacted":
@@ -624,12 +628,28 @@ func (m Model) View() string {
 		bottomPanel = m.tier1Modal.View(m.width)
 	}
 	status := m.theme.StatusBar.Width(maxInt(26, m.width)).Render(m.renderStatusBar())
-	return strings.Join([]string{
+
+	parts := []string{
 		m.theme.Banner.Render(banner),
 		chatBox,
-		bottomPanel,
-		status,
-	}, "\n")
+	}
+	if m.spendAlert != nil {
+		parts = append(parts, m.renderSpendAlertBanner(boxWidth))
+	}
+	parts = append(parts, bottomPanel, status)
+	return strings.Join(parts, "\n")
+}
+
+func (m Model) renderSpendAlertBanner(width int) string {
+	if m.spendAlert == nil {
+		return ""
+	}
+	if m.spendAlert.Severity == "cutoff_blocked" {
+		line := fmt.Sprintf("%s SPEND CUTOFF [%s]: %s", m.theme.Icons.Error, strings.ToUpper(m.spendAlert.Period), m.spendAlert.Message)
+		return m.theme.ErrorText.Width(width).Render(line)
+	}
+	line := fmt.Sprintf("%s SPEND WARNING [%s]: %s", m.theme.Icons.Warning, strings.ToUpper(m.spendAlert.Period), m.spendAlert.Message)
+	return m.theme.WarningText.Width(width).Render(line)
 }
 
 func (m Model) renderStatusBar() string {
@@ -645,8 +665,16 @@ func (m Model) renderStatusBar() string {
 	if m.provider != "" {
 		modelLabel = fmt.Sprintf("%s/%s [%s]", m.provider, m.activeModel, m.activeTier)
 	}
+	capBadge := ""
+	if (m.spendAlert != nil && m.spendAlert.Severity == "cutoff_blocked") ||
+		(m.dailyCapUSD > 0 && m.dailySpendUSD >= m.dailyCapUSD) ||
+		(m.monthlyCapUSD > 0 && m.monthlySpendUSD >= m.monthlyCapUSD) {
+		capBadge = " [CAP]"
+	} else if m.spendAlert != nil {
+		capBadge = " [WARN]"
+	}
 	return fmt.Sprintf(
-		"%s | %s | tok:%d (%.1f%%) | run:$%.4f | day:$%.4f/$%.2f",
+		"%s | %s | tok:%d (%.1f%%) | run:$%.4f | day:$%.4f/$%.2f%s",
 		stateText,
 		modelLabel,
 		m.totalTokens,
@@ -654,6 +682,7 @@ func (m Model) renderStatusBar() string {
 		m.runCostUSD,
 		m.dailySpendUSD,
 		m.dailyCapUSD,
+		capBadge,
 	)
 }
 

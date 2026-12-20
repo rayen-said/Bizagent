@@ -18,8 +18,8 @@ from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRe
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
-from bizagent.audit import AuditLogger, SpendTracker
-from bizagent.compaction import maybe_compact_history
+from bizagent.audit import AuditLogger, SpendTracker, estimate_pre_call_cost_usd
+from bizagent.compaction import estimate_message_tokens, maybe_compact_history
 from bizagent.deps import AgentDeps
 from bizagent.mcp_bus import build_policy_process_tool_call
 from bizagent.pii import PIIScrubber
@@ -607,27 +607,10 @@ async def execute_agent_run(
         )
         return
 
-    # 1) Spend cap pre-check via SpendTracker
+    # 1) Resolve model & tier, load history, and evaluate pre-call estimated cost against spend caps (P4.2)
     audit_logger = AuditLogger(state.store)
     spend_tracker = SpendTracker(state.store, audit_logger)
-    budget = spend_tracker.check_pre_call_budget(
-        creds, session_id=run.session_id, run_id=run.run_id
-    )
-    if budget.warning is not None:
-        await run.emit("spend_warning", budget.warning.model_dump())
-    if not budget.allowed:
-        assert budget.warning is not None
-        await run.emit(
-            "run_failed",
-            RunFailedPayload(
-                code="SPEND_CAP_EXCEEDED",
-                message=budget.warning.message,
-                recoverable=False,
-            ).model_dump(),
-        )
-        return
 
-    # 2) Resolve model & tier automatically (B3.4)
     routing = classify_task_tier(
         run.request.tier_preference,
         run.request.prompt,
@@ -643,6 +626,42 @@ async def execute_agent_run(
     else:
         llm_model, model_name = build_pydantic_model(creds, tier=tier)
 
+    message_history = None
+    get_history = getattr(state.store, "get_session_model_messages_json", None)
+    if callable(get_history):
+        raw_history = get_history(run.session_id)
+        if raw_history:
+            message_history = ModelMessagesTypeAdapter.validate_json(raw_history)
+
+    composed_prompt = _compose_user_prompt(run.request.prompt, run.request.attachments)
+    history_tokens_est = estimate_message_tokens(message_history or [])
+    est_call_cost = estimate_pre_call_cost_usd(
+        creds,
+        model_name,
+        tier,
+        prompt_chars=len(composed_prompt),
+        history_tokens=history_tokens_est,
+    )
+    budget = spend_tracker.check_pre_call_budget(
+        creds,
+        session_id=run.session_id,
+        run_id=run.run_id,
+        estimated_call_cost_usd=est_call_cost,
+    )
+    if budget.warning is not None:
+        await run.emit("spend_warning", budget.warning.model_dump())
+    if not budget.allowed:
+        assert budget.warning is not None
+        await run.emit(
+            "run_failed",
+            RunFailedPayload(
+                code="SPEND_CAP_EXCEEDED",
+                message=budget.warning.message,
+                recoverable=False,
+            ).model_dump(),
+        )
+        return
+
     audit_logger._write(
         "model_routed",
         session_id=run.session_id,
@@ -654,6 +673,7 @@ async def execute_agent_run(
             "tier": tier,
             "task_category": routing.task_category,
             "reason": routing.reason,
+            "estimated_call_cost_usd": est_call_cost,
         },
     )
 
@@ -666,15 +686,7 @@ async def execute_agent_run(
         ).model_dump(),
     )
 
-    # 3) Load prior session message history & persist user turn
-    message_history = None
-    get_history = getattr(state.store, "get_session_model_messages_json", None)
-    if callable(get_history):
-        raw_history = get_history(run.session_id)
-        if raw_history:
-            message_history = ModelMessagesTypeAdapter.validate_json(raw_history)
-
-    composed_prompt = _compose_user_prompt(run.request.prompt, run.request.attachments)
+    # 3) Persist user turn and scrub external prompt PII
     state.store.add_message(
         run.session_id,
         "user",
@@ -839,6 +851,12 @@ async def execute_agent_run(
                 run_cost_usd=run_cost_usd,
             )
             await run.emit("token_usage", token_usage_payload.model_dump())
+
+            post_cutoff = spend_tracker.check_post_call_cutoff(
+                creds, session_id=run.session_id, run_id=run.run_id
+            )
+            if post_cutoff is not None:
+                await run.emit("spend_warning", post_cutoff.model_dump())
 
             await run.emit(
                 "run_completed",
