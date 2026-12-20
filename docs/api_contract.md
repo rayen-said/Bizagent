@@ -1,7 +1,7 @@
 # bizagent Local Daemon API Contract
 
 > **Schema Version:** `1.0` (`v1.0.0`)
-> **Status:** `DRAFT` (Phase 0 — `P0.2`)
+> **Status:** `LOCKED (v1.0.0 — 2026-12-20)` (Phase 0 — `P0.3`)
 > **API Base Prefix:** `/v1`
 > **Owners:** Track A (Go CLI & TUI) and Track B (Python PydanticAI Daemon)
 
@@ -564,7 +564,13 @@ All non-2xx REST responses MUST return `Content-Type: application/json` with thi
 
 ---
 
-## 6. Compatibility & Change Control
+## 6. Compatibility, Contract Lock & Change Control
 
+- **Contract Lock (`P0.3`):** Locked as `v1.0.0` on `2026-12-20`. No breaking or structural changes are permitted without coordinated Track A and Track B owner approval and a schema version bump.
 - **Additive Evolution Only within `1.0`:** Clients MUST ignore unknown JSON fields and unknown SSE event types.
 - **Breaking Changes:** Renaming/removing fields, altering enum meanings, or changing endpoint paths requires a schema version bump (`2.0`) and explicit sign-off from both Track A and Track B owners.
+
+| Track | Scope | Contract Version | Lock Status | Date |
+| :--- | :--- | :--- | :--- | :--- |
+| Track A | Go CLI & Bubble Tea TUI (`cli/`) | `v1.0.0` | Locked | 2026-12-20 |
+| Track B | Python PydanticAI Daemon (`agent/`) | `v1.0.0` | Locked | 2026-12-20 |

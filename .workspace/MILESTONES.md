@@ -6,9 +6,9 @@
 **Goal:** Establish the monorepo layout at the workspace root (`.`) and lock the JSON/SSE API contract between the Go CLI/TUI and Python PydanticAI daemon.
 **Acceptance Criteria:** Both Track A and Track B can implement against `docs/api_contract.md` without merge conflicts.
 
-1. [ ] **Step 1.1 (P0.1):** Initialize git repository at the workspace root and create `docs/`, `cli/`, `agent/`, and `skills/` directories (`.` / `docs/`, `cli/`, `agent/`, `skills/`)
-2. [ ] **Step 1.2 (P0.2):** Write shared JSON/SSE schema covering stream chunks, tool status events, HITL approval request/response payloads, and token usage events (`docs/api_contract.md`)
-3. [ ] **Step 1.3 (P0.3):** Review and lock the API contract between Track A and Track B so no further changes occur without both owners (`docs/api_contract.md`)
+1. [x] **Step 1.1 (P0.1):** Initialize git repository at the workspace root and create `docs/`, `cli/`, `agent/`, and `skills/` directories (`.` / `docs/`, `cli/`, `agent/`, `skills/`)
+2. [x] **Step 1.2 (P0.2):** Write shared JSON/SSE schema covering stream chunks, tool status events, HITL approval request/response payloads, and token usage events (`docs/api_contract.md`)
+3. [x] **Step 1.3 (P0.3):** Review and lock the API contract between Track A and Track B so no further changes occur without both owners (`docs/api_contract.md`)
 
 ## Milestone 2: Phase 1 — MVP Loop, BYOK Core & Go TUI
 **Goal:** Deliver an end-to-end local MVP connecting the Go onboarding/chat TUI to the BYOK PydanticAI daemon with Tier 0 local data tools.
