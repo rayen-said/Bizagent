@@ -277,6 +277,8 @@ Pass `--no-icons` (or export `BIZAGENT_NO_ICONS=1`) to render pure 7-bit ASCII b
 
 ## Release Builds & Demos
 
+For the complete step-by-step maintainer release playbook—including single-binary Go distribution, automatic background daemon startup (`uvx`, Docker, or bundled binary), Homebrew/Scoop/WinGet publishing, and GitHub Actions CI/CD—see [docs/RELEASE_GUIDE.md](docs/RELEASE_GUIDE.md).
+
 ```bash
 # Cross-platform GoReleaser snapshot build
 goreleaser release --snapshot --clean
