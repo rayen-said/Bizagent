@@ -1,9 +1,12 @@
 package main
 
 import (
-	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/hermes/bizagent/cli/internal/config"
+	"github.com/hermes/bizagent/cli/internal/onboard"
 )
 
 func newInitCmd(rootOpts *RootOptions) *cobra.Command {
@@ -22,16 +25,29 @@ func newInitCmd(rootOpts *RootOptions) *cobra.Command {
 		Use:   "init",
 		Short: "Run first-time BYOK onboarding wizard and store API key in OS keyring",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_ = rootOpts
-			_ = provider
-			_ = apiKey
-			_ = baseURL
-			_ = fastModel
-			_ = reasoningModel
-			_ = dailyCap
-			_ = monthlyCap
-			_ = skipTest
-			return fmt.Errorf("onboarding wizard will be wired in A1.4")
+			homeDir, err := config.HomeDir(rootOpts.HomeDir)
+			if err != nil {
+				return err
+			}
+			opts := onboard.Options{
+				HomeDir:         homeDir,
+				Provider:        provider,
+				APIKey:          apiKey,
+				BaseURL:         baseURL,
+				FastModel:       fastModel,
+				ReasoningModel:  reasoningModel,
+				DailyCapUSD:     dailyCap,
+				MonthlyCapUSD:   monthlyCap,
+				SkipTest:        skipTest,
+				AutoStartDaemon: true,
+				Out:             cmd.OutOrStdout(),
+			}
+			if strings.TrimSpace(provider) != "" {
+				_, err = onboard.RunNonInteractive(cmd.Context(), opts)
+				return err
+			}
+			_, err = onboard.RunInteractive(cmd.Context(), opts)
+			return err
 		},
 	}
 
@@ -40,8 +56,8 @@ func newInitCmd(rootOpts *RootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&baseURL, "base-url", "", "Optional provider base URL (e.g. Ollama http://127.0.0.1:11434/v1)")
 	cmd.Flags().StringVar(&fastModel, "fast-model", "", "Override tier_fast model name")
 	cmd.Flags().StringVar(&reasoningModel, "reasoning-model", "", "Override tier_reasoning model name")
-	cmd.Flags().Float64Var(&dailyCap, "daily-cap", 5.0, "Daily BYOK spend cap in USD")
-	cmd.Flags().Float64Var(&monthlyCap, "monthly-cap", 50.0, "Monthly BYOK spend cap in USD")
+	cmd.Flags().Float64Var(&dailyCap, "daily-cap", config.DefaultDailyCapUSD, "Daily BYOK spend cap in USD")
+	cmd.Flags().Float64Var(&monthlyCap, "monthly-cap", config.DefaultMonthlyCapUSD, "Monthly BYOK spend cap in USD")
 	cmd.Flags().BoolVar(&skipTest, "skip-test", false, "Skip live daemon provider connectivity test")
 
 	return cmd
