@@ -42,7 +42,7 @@ Small businesses handle high-stakes operational tasks—bank reconciliations, in
 ### macOS & Linux — Homebrew
 
 ```bash
-brew tap hermes/tap
+brew tap rayen-said/tap
 brew install bizagent
 
 # Upgrade later
@@ -52,7 +52,7 @@ brew upgrade bizagent
 ### Windows — Scoop
 
 ```powershell
-scoop bucket add hermes https://github.com/hermes/scoop-bucket
+scoop bucket add rayen-said https://github.com/rayen-said/scoop-bucket
 scoop install bizagent
 
 # Upgrade later
@@ -62,17 +62,17 @@ scoop update bizagent
 ### Windows — WinGet
 
 ```powershell
-winget install --id Hermes.BizAgent -e
+winget install --id RayenSaid.BizAgent -e
 
 # Upgrade later
-winget upgrade --id Hermes.BizAgent -e
+winget upgrade --id RayenSaid.BizAgent -e
 ```
 
-> **Note for self-hosted forks / local releases:** If you publish from your own fork using `.goreleaser.yaml`, substitute `hermes` with your own Homebrew tap, Scoop bucket, or WinGet publisher ID—or install directly from the prebuilt archives below.
+> **Note:** Until a tagged release is published to your Homebrew tap, Scoop bucket, or WinGet manifest, download the prebuilt archives from [GitHub Releases](https://github.com/rayen-said/Bizagent/releases) or install directly from source below.
 
 ### Prebuilt Release Archives (macOS / Linux / Windows)
 
-Each release archive (`bizagent_<version>_<os>_<arch>.tar.gz` or `.zip`) bundles the `bizagent` binary, the `agent/` Python daemon package, built-in `skills/`, and the installer scripts:
+Download the matching release archive (`bizagent_<version>_<os>_<arch>.tar.gz` or `.zip`) and `checksums.txt` from [https://github.com/rayen-said/Bizagent/releases](https://github.com/rayen-said/Bizagent/releases). Each archive bundles the `bizagent` binary, the `agent/` Python daemon package, built-in `skills/`, and the installer scripts:
 
 **macOS / Linux:**
 ```sh
@@ -93,11 +93,15 @@ cd .\bizagent-release
 
 **Windows (PowerShell):**
 ```powershell
+git clone https://github.com/rayen-said/Bizagent.git
+cd Bizagent
 .\scripts\install.ps1
 ```
 
 **Linux / macOS:**
 ```sh
+git clone https://github.com/rayen-said/Bizagent.git
+cd Bizagent
 ./scripts/install.sh
 ```
 
