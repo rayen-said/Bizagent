@@ -47,14 +47,14 @@
 **Goal:** Decouple daemon lifecycle from TUI sessions, support headless cron execution, and enable dynamic `profile.md`, FTS5 `SKILL.md` playbooks, context compaction, and automatic tier routing.
 **Acceptance Criteria:** Depends on Milestone 3. Closing the Go TUI does not terminate active jobs; PydanticAI dynamically loads relevant `SKILL.md` playbooks; extraction tasks automatically route to `tier_fast` (`B3.5`).
 
-1. [ ] **Step 4.1 (A3.1):** Implement `bizagent daemon start/stop/status` lifecycle management subcommands (`cli/cmd/bizagent/`)
-2. [ ] **Step 4.2 (A3.2):** Implement `bizagent run --headless` mode for non-interactive/cron scripts (`cli/cmd/bizagent/`)
-3. [ ] **Step 4.3 (A3.3):** Decouple daemon process lifecycle so background reconciliation jobs survive Go TUI exit (`cli/`, `agent/`)
-4. [ ] **Step 4.4 (B3.1):** Implement dynamic `profile.md` injection via `@agent.system_prompt` (`agent/bizagent/`)
-5. [ ] **Step 4.5 (B3.2):** Implement on-demand `SKILL.md` playbook retrieval backed by SQLite FTS5 (`agent/bizagent/memory.py`, `skills/`)
-6. [ ] **Step 4.6 (B3.3):** Implement automatic context compaction triggered at 70% of the model context window (`agent/bizagent/`)
-7. [ ] **Step 4.7 (B3.4):** Implement automatic `tier_fast` vs `tier_reasoning` BYOK model selection by task type (`agent/bizagent/router.py`)
-8. [ ] **Step 4.8 (B3.5):** Run Phase 3 acceptance verification for daemon persistence, FTS5 skill loading, and `tier_fast` routing (`cli/`, `agent/`, `skills/`)
+1. [x] **Step 4.1 (A3.1):** Implement `bizagent daemon start/stop/status` lifecycle management subcommands (`cli/cmd/bizagent/`)
+2. [x] **Step 4.2 (A3.2):** Implement `bizagent run --headless` mode for non-interactive/cron scripts (`cli/cmd/bizagent/`)
+3. [x] **Step 4.3 (A3.3):** Decouple daemon process lifecycle so background reconciliation jobs survive Go TUI exit (`cli/`, `agent/`)
+4. [x] **Step 4.4 (B3.1):** Implement dynamic `profile.md` injection via `@agent.system_prompt` (`agent/bizagent/`)
+5. [x] **Step 4.5 (B3.2):** Implement on-demand `SKILL.md` playbook retrieval backed by SQLite FTS5 (`agent/bizagent/memory.py`, `skills/`)
+6. [x] **Step 4.6 (B3.3):** Implement automatic context compaction triggered at 70% of the model context window (`agent/bizagent/`)
+7. [x] **Step 4.7 (B3.4):** Implement automatic `tier_fast` vs `tier_reasoning` BYOK model selection by task type (`agent/bizagent/router.py`)
+8. [x] **Step 4.8 (B3.5):** Run Phase 3 acceptance verification for daemon persistence, FTS5 skill loading, and `tier_fast` routing (`cli/`, `agent/`, `skills/`)
 
 ## Milestone 5: Phase 4 — Hardening & Production Ops
 **Goal:** Harden script execution and spend enforcement, package distributable Go/Python artifacts, and record onboarding/workflow demos.
