@@ -8,16 +8,19 @@ import os
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic_ai import Agent, RunContext
+from pydantic_ai.mcp import AbstractToolset
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, ToolReturnPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
-from bizagent.deps import AgentDeps, PolicyGate, load_profile_markdown
+from bizagent.deps import AgentDeps, load_profile_markdown
+from bizagent.mcp_bus import build_policy_process_tool_call
+from bizagent.policy import HITLPolicyGate
 from bizagent.router import (
     build_pydantic_model,
     estimate_cost_usd,
@@ -53,12 +56,17 @@ def _make_tool_call_id() -> str:
     return f"tc_{uuid.uuid4().hex[:16]}"
 
 
-def create_bizagent(model: Model) -> Agent[AgentDeps, str]:
-    """Build the PydanticAI Agent wired with RunContext[AgentDeps] and Tier 0 local tools."""
+def create_bizagent(
+    model: Model,
+    *,
+    toolsets: Sequence[AbstractToolset[Any]] | None = None,
+) -> Agent[AgentDeps, str]:
+    """Build the PydanticAI Agent wired with RunContext[AgentDeps], Tier 0 local tools, and gated MCP toolsets."""
     agent: Agent[AgentDeps, str] = Agent(
         model,
         deps_type=AgentDeps,
         instructions=BASE_SYSTEM_INSTRUCTIONS,
+        toolsets=list(toolsets) if toolsets else None,
     )
 
     @agent.system_prompt
@@ -433,13 +441,20 @@ async def execute_agent_run(
         credentials=creds,
         memory=state.store,
         profile_path=_resolve_profile_path(state),
-        policy_gate=PolicyGate(headless=run.request.headless),
+        policy_gate=HITLPolicyGate(
+            state=state,
+            run=run,
+            headless=run.request.headless,
+        ),
         workspace_root=state.workspace_root,
         emit_event=run.emit,
         headless=run.request.headless,
     )
 
-    agent = create_bizagent(llm_model)
+    mcp_toolsets = state.mcp_bus.build_toolsets(
+        process_tool_call_factory=build_policy_process_tool_call
+    )
+    agent = create_bizagent(llm_model, toolsets=mcp_toolsets)
     chunks: list[str] = []
 
     try:

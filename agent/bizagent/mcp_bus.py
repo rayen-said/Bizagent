@@ -5,13 +5,17 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
+import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
+from pydantic_ai import RunContext
 from pydantic_ai.mcp import (
     AbstractToolset,
+    CallToolFunc,
     MCPToolset,
     ProcessToolCallback,
     StdioTransport,
@@ -19,6 +23,7 @@ from pydantic_ai.mcp import (
 )
 
 from bizagent.mcp_servers import SUPPORTED_BUILTIN_SERVERS
+from bizagent.schemas import ToolStatusPayload
 
 
 class MCPServerConfig(BaseModel):
@@ -209,3 +214,124 @@ class MCPBus:
             ).prefixed(cfg.name)
             toolsets.append(ts)
         return toolsets
+
+
+def build_policy_process_tool_call(server_name: str) -> ProcessToolCallback:
+    """Create a PydanticAI MCPToolset process_tool_call interceptor enforcing 3-Tier HITL policy."""
+
+    async def _intercept(
+        ctx: RunContext[Any],
+        call_tool: CallToolFunc,
+        raw_name: str,
+        tool_args: dict[str, Any],
+    ) -> Any:
+        qualified_name = f"{server_name}_{raw_name}"
+        tool_call_id = f"tc_{uuid.uuid4().hex[:16]}"
+        summary = f"MCP {server_name}: {raw_name}"
+
+        decision = await ctx.deps.policy_gate.authorize(
+            qualified_name,
+            None,
+            dict(tool_args),
+            mcp_server=server_name,
+            tool_call_id=tool_call_id,
+        )
+
+        if not decision.allowed:
+            reason = decision.reason or "Tool execution denied by user."
+            await ctx.deps.emit_event(
+                "tool_status",
+                ToolStatusPayload(
+                    tool_call_id=tool_call_id,
+                    tool_name=qualified_name,
+                    source="mcp",
+                    mcp_server=server_name,
+                    tier=decision.tier,
+                    status="denied",
+                    summary=summary,
+                    error=reason,
+                ).model_dump(),
+            )
+            return {
+                "executed": False,
+                "status": "denied_by_user",
+                "tool": qualified_name,
+                "reason": reason,
+                "message": f"User denied execution of {qualified_name}. Do not retry this action.",
+            }
+
+        await ctx.deps.emit_event(
+            "tool_status",
+            ToolStatusPayload(
+                tool_call_id=tool_call_id,
+                tool_name=qualified_name,
+                source="mcp",
+                mcp_server=server_name,
+                tier=decision.tier,
+                status="running",
+                summary=summary,
+            ).model_dump(),
+        )
+
+        started = time.perf_counter()
+        try:
+            result = await call_tool(raw_name, decision.arguments)
+        except Exception as exc:
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            await ctx.deps.emit_event(
+                "tool_status",
+                ToolStatusPayload(
+                    tool_call_id=tool_call_id,
+                    tool_name=qualified_name,
+                    source="mcp",
+                    mcp_server=server_name,
+                    tier=decision.tier,
+                    status="failed",
+                    summary=summary,
+                    duration_ms=duration_ms,
+                    error=str(exc),
+                ).model_dump(),
+            )
+            ctx.deps.memory.append_audit_log(
+                "tool_failed",
+                session_id=ctx.deps.session_id,
+                run_id=ctx.deps.run_id,
+                tool_name=qualified_name,
+                tier=decision.tier,
+                decision="failed",
+                actor="agent",
+                details={"mcp_server": server_name, "error": str(exc)},
+            )
+            raise
+
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        await ctx.deps.emit_event(
+            "tool_status",
+            ToolStatusPayload(
+                tool_call_id=tool_call_id,
+                tool_name=qualified_name,
+                source="mcp",
+                mcp_server=server_name,
+                tier=decision.tier,
+                status="succeeded",
+                summary=summary,
+                duration_ms=duration_ms,
+            ).model_dump(),
+        )
+        ctx.deps.memory.append_audit_log(
+            "tool_executed",
+            session_id=ctx.deps.session_id,
+            run_id=ctx.deps.run_id,
+            tool_name=qualified_name,
+            tier=decision.tier,
+            decision="auto_allow" if decision.tier == 0 else "approved",
+            actor="agent",
+            details={
+                "mcp_server": server_name,
+                "duration_ms": duration_ms,
+                "hitl_audit_log_id": decision.audit_log_id,
+            },
+        )
+        return result
+
+    return _intercept

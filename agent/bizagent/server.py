@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import SecretStr, ValidationError
 
 from bizagent.agent_core import execute_agent_run
+from bizagent.mcp_bus import MCPBus
 from bizagent.memory import SQLiteMemoryStore
 from bizagent.router import BYOKCredentials, test_provider_connection
 from bizagent.schemas import (
@@ -350,6 +351,7 @@ class DaemonState:
         shutdown_callback: Callable[[], None] | None = None,
         workspace_root: Path | None = None,
         test_model: Any | None = None,
+        mcp_bus: MCPBus | None = None,
     ) -> None:
         self.home_dir = home_dir or Path(
             os.environ.get("BIZAGENT_HOME", str(Path.home() / ".bizagent"))
@@ -368,6 +370,7 @@ class DaemonState:
         self.heartbeat_interval_sec = heartbeat_interval_sec
         self.shutdown_callback = shutdown_callback
         self.test_model = test_model
+        self.mcp_bus: MCPBus = mcp_bus if mcp_bus is not None else MCPBus.from_home(self.home_dir)
 
         # Strictly in-memory BYOK credentials (never written to disk or state.db).
         self.credentials: BYOKCredentials | None = None
