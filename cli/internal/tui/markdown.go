@@ -31,5 +31,27 @@ func RenderMarkdown(md string, width int, styleName string) string {
 	if err != nil {
 		return trimmed
 	}
-	return strings.TrimSpace(rendered)
+	out := strings.TrimSpace(rendered)
+	if styleName == "ascii" {
+		out = sanitizeASCII(out)
+	}
+	return out
+}
+
+func sanitizeASCII(s string) string {
+	replacer := strings.NewReplacer(
+		"•", "*",
+		"◦", "-",
+		"▪", "*",
+		"─", "-",
+		"━", "-",
+		"│", "|",
+		"┃", "|",
+		"…", "...",
+		"“", "\"",
+		"”", "\"",
+		"‘", "'",
+		"’", "'",
+	)
+	return replacer.Replace(s)
 }

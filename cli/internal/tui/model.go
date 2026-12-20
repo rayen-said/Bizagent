@@ -10,9 +10,9 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
 	"github.com/hermes/bizagent/cli/internal/client"
+	"github.com/hermes/bizagent/cli/internal/theme"
 )
 
 // DaemonAPI is the minimal daemon client surface required by the Bubble Tea TUI.
@@ -79,6 +79,7 @@ type Model struct {
 	noIcons             bool
 	darkBackground      bool
 	glamourStyle        string
+	theme               theme.Theme
 
 	width               int
 	height              int
@@ -98,7 +99,9 @@ type Model struct {
 
 // NewModel creates a ready-to-run Bubble Tea TUI model.
 func NewModel(opts ModelOptions) Model {
+	th := theme.New(opts.NoIcons)
 	ti := textinput.New()
+	ti.Prompt = th.Icons.Prompt + " "
 	ti.Placeholder = "Ask bizagent (e.g. Summarize ./bank_december.csv)..."
 	ti.Focus()
 	ti.CharLimit = 4096
@@ -107,12 +110,7 @@ func NewModel(opts ModelOptions) Model {
 	vp := viewport.New(78, 12)
 	vp.SetContent("Welcome to bizagent. Enter a prompt below to get started.")
 
-	styleName := "dark"
-	if opts.NoIcons {
-		styleName = "ascii"
-	} else if !opts.DarkBackground {
-		styleName = "light"
-	}
+	styleName := theme.GlamourStyle(opts.NoIcons, opts.DarkBackground)
 
 	modelName := opts.FastModel
 	if modelName == "" {
@@ -140,6 +138,7 @@ func NewModel(opts ModelOptions) Model {
 		noIcons:         opts.NoIcons,
 		darkBackground:  opts.DarkBackground,
 		glamourStyle:    styleName,
+		theme:           th,
 		width:           80,
 		height:          24,
 		viewport:        vp,
@@ -424,26 +423,29 @@ func (m *Model) refreshViewport() {
 	for _, entry := range m.entries {
 		switch entry.Role {
 		case "user":
-			sections = append(sections, fmt.Sprintf("> You:\n%s", entry.Content))
+			header := m.theme.UserHeader.Render(fmt.Sprintf("%s You:", m.theme.Icons.Prompt))
+			sections = append(sections, header+"\n"+entry.Content)
 		case "tool":
-			sections = append(sections, fmt.Sprintf("[tool] %s", entry.Content))
+			badge := m.theme.ToolBadge.Render(fmt.Sprintf("%s %s", m.theme.Icons.Success, entry.Content))
+			sections = append(sections, badge)
 		case "system":
-			sections = append(sections, fmt.Sprintf("[system] %s", entry.Content))
+			sections = append(sections, fmt.Sprintf("%s %s", m.theme.Icons.Bullet, entry.Content))
 		case "assistant":
 			body := entry.Content
 			if body == "" && entry.Streaming {
 				body = "_Thinking..._"
 			}
 			rendered := RenderMarkdown(body, m.viewport.Width, m.glamourStyle)
-			sections = append(sections, fmt.Sprintf("bizagent:\n%s", rendered))
+			header := m.theme.AssistantHeader.Render(fmt.Sprintf("%s bizagent:", m.theme.Icons.Assistant))
+			sections = append(sections, header+"\n"+rendered)
 		}
 	}
 
 	if m.spendWarning != "" {
-		sections = append(sections, fmt.Sprintf("[!] Spend Warning: %s", m.spendWarning))
+		sections = append(sections, m.theme.WarningText.Render(fmt.Sprintf("%s Spend Warning: %s", m.theme.Icons.Warning, m.spendWarning)))
 	}
 	if m.lastErr != "" {
-		sections = append(sections, fmt.Sprintf("[ERR] %s", m.lastErr))
+		sections = append(sections, m.theme.ErrorText.Render(fmt.Sprintf("%s %s", m.theme.Icons.Error, m.lastErr)))
 	}
 
 	m.viewport.SetContent(strings.Join(sections, "\n\n"))
@@ -452,20 +454,12 @@ func (m *Model) refreshViewport() {
 
 func (m Model) View() string {
 	banner := RenderBanner(m.width, m.height, m.bannerUserCollapsed, m.provider, m.activeModel)
-	bannerStyle := lipgloss.NewStyle().Bold(true)
-	chatBox := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		Width(maxInt(26, m.width-2)).
-		Render(m.viewport.View())
-
-	inputBox := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		Width(maxInt(26, m.width-2)).
-		Render(m.input.View())
-
-	status := m.renderStatusBar()
+	boxWidth := maxInt(26, m.width-2)
+	chatBox := m.theme.ChatBox.Width(boxWidth).Render(m.viewport.View())
+	inputBox := m.theme.InputBox.Width(boxWidth).Render(m.input.View())
+	status := m.theme.StatusBar.Width(maxInt(26, m.width)).Render(m.renderStatusBar())
 	return strings.Join([]string{
-		bannerStyle.Render(banner),
+		m.theme.Banner.Render(banner),
 		chatBox,
 		inputBox,
 		status,
@@ -473,12 +467,12 @@ func (m Model) View() string {
 }
 
 func (m Model) renderStatusBar() string {
-	stateText := "Idle"
+	stateText := m.theme.Icons.Bullet + " Idle"
 	if m.streaming {
 		if m.activeTool != "" {
-			stateText = "Tool: " + m.activeTool
+			stateText = m.theme.Icons.Running + " Tool: " + m.activeTool
 		} else {
-			stateText = "Streaming..."
+			stateText = m.theme.Icons.Running + " Streaming..."
 		}
 	}
 	modelLabel := "unconfigured"

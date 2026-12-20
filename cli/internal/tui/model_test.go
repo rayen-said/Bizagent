@@ -126,3 +126,29 @@ func TestTUIStreamingUpdatesMarkdownAndTokenCostStatusBar(t *testing.T) {
 		t.Fatalf("expected live token and cost metrics in status bar, got:\n%s", view)
 	}
 }
+
+func TestNoIconsModeEmitsStrictly7BitASCII(t *testing.T) {
+	m := NewModel(ModelOptions{
+		Provider:       "openai",
+		FastModel:      "gpt-4o-mini",
+		DailyCapUSD:    5.0,
+		NoIcons:        true,
+		DarkBackground: true,
+	})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 92, Height: 26})
+	m = next.(Model)
+	m.entries = append(m.entries,
+		ChatEntry{Role: "user", Content: "Summarize bank.csv"},
+		ChatEntry{Role: "tool", Content: "Tool csv_extract: succeeded (25ms)"},
+		ChatEntry{Role: "assistant", Content: "### Summary\n- Total: $100.00"},
+	)
+	m.spendWarning = "Daily spend at 85%"
+	m.refreshViewport()
+
+	view := m.View()
+	for _, r := range view {
+		if r > 127 {
+			t.Fatalf("found non-ASCII rune %U (%q) in --no-icons TUI output:\n%s", r, string(r), view)
+		}
+	}
+}
