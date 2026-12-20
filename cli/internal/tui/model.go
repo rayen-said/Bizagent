@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ type DaemonAPI interface {
 	StartRun(ctx context.Context, sessionID string, req client.CreateRunRequest) (*client.CreateRunResponse, error)
 	StreamRunEvents(ctx context.Context, runID string, afterSeq int) (<-chan client.StreamItem, error)
 	CancelRun(ctx context.Context, runID string) (*client.CancelRunResponse, error)
+	SubmitApproval(ctx context.Context, approvalID string, req client.ApprovalDecisionRequest) (*client.ApprovalDecisionResponse, error)
 }
 
 // ModelOptions configures a Bubble Tea TUI session.
@@ -61,6 +63,12 @@ type runErrMsg struct {
 	err error
 }
 
+type approvalSubmitResultMsg struct {
+	approvalID string
+	resp       *client.ApprovalDecisionResponse
+	err        error
+}
+
 // Model implements tea.Model for the interactive bizagent TUI.
 type Model struct {
 	api                 DaemonAPI
@@ -95,6 +103,8 @@ type Model struct {
 	activeTool   string
 	spendWarning string
 	lastErr      string
+	tier1Modal   *Tier1Modal
+	tier2Modal   *Tier2Modal
 }
 
 // NewModel creates a ready-to-run Bubble Tea TUI model.
@@ -168,6 +178,33 @@ func (m Model) LastUsage() (tokens int, runCost, sessionCost, dailySpend float64
 	return m.totalTokens, m.runCostUSD, m.sessionCostUSD, m.dailySpendUSD
 }
 
+// HasActiveModal reports whether a Tier 1 or Tier 2 HITL modal is currently awaiting user input.
+func (m Model) HasActiveModal() bool {
+	return m.tier1Modal != nil || m.tier2Modal != nil
+}
+
+// ActiveModalTier returns 1, 2, or 0 if no HITL modal is open.
+func (m Model) ActiveModalTier() int {
+	if m.tier1Modal != nil {
+		return 1
+	}
+	if m.tier2Modal != nil {
+		return 2
+	}
+	return 0
+}
+
+// ActiveModalError returns any inline verification error shown inside an active HITL modal.
+func (m Model) ActiveModalError() string {
+	if m.tier2Modal != nil {
+		return m.tier2Modal.ErrorMsg()
+	}
+	if m.tier1Modal != nil {
+		return m.tier1Modal.errMsg
+	}
+	return ""
+}
+
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -178,12 +215,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
-		switch msg.Type {
-		case tea.KeyCtrlC:
+		if msg.Type == tea.KeyCtrlC {
 			if m.streamCancel != nil {
 				m.streamCancel()
 			}
 			return m, tea.Quit
+		}
+
+		// Route all non-Ctrl+C keys to an active HITL modal first.
+		if m.tier1Modal != nil {
+			updated, cmd := m.tier1Modal.Update(msg)
+			m.tier1Modal = &updated
+			return m, cmd
+		}
+		if m.tier2Modal != nil {
+			updated, cmd := m.tier2Modal.Update(msg)
+			m.tier2Modal = &updated
+			return m, cmd
+		}
+
+		switch msg.Type {
 
 		case tea.KeyCtrlB:
 			m.bannerUserCollapsed = !m.bannerUserCollapsed
@@ -263,6 +314,46 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.finishStreaming()
 		return m, nil
 
+	case ApprovalDecisionMsg:
+		if m.api == nil {
+			m.lastErr = "daemon client not connected"
+			m.tier1Modal = nil
+			m.tier2Modal = nil
+			m.refreshViewport()
+			return m, nil
+		}
+		if m.tier1Modal != nil {
+			m.tier1Modal.SetSubmitting(true)
+		}
+		if m.tier2Modal != nil {
+			m.tier2Modal.SetSubmitting(true)
+		}
+		return m, submitApprovalCmd(m.api, msg.ApprovalID, msg.Request)
+
+	case approvalSubmitResultMsg:
+		if msg.err != nil {
+			var apiErr *client.APIError
+			if errors.As(msg.err, &apiErr) && apiErr.StatusCode == 403 && m.tier2Modal != nil {
+				m.tier2Modal.SetError(apiErr.Message)
+				return m, nil
+			}
+			if m.tier1Modal != nil {
+				m.tier1Modal.SetError(msg.err.Error())
+				return m, nil
+			}
+			if m.tier2Modal != nil {
+				m.tier2Modal.SetError(msg.err.Error())
+				return m, nil
+			}
+			m.lastErr = msg.err.Error()
+			m.refreshViewport()
+			return m, nil
+		}
+		m.tier1Modal = nil
+		m.tier2Modal = nil
+		m.refreshViewport()
+		return m, nil
+
 	case runErrMsg:
 		m.lastErr = msg.err.Error()
 		m.finishStreaming()
@@ -319,6 +410,36 @@ func (m *Model) handleSSEEvent(env client.SSEEnvelope) {
 				m.monthlyCapUSD = p.MonthlyCapUSD
 			}
 			m.contextPct = p.ContextUtilizationPct
+		}
+
+	case "approval_required":
+		if p, err := client.DecodePayload[client.ApprovalRequiredPayload](env); err == nil {
+			runID := env.RunID
+			if runID == "" {
+				runID = m.activeRunID
+			}
+			if p.Tier == 2 {
+				modal := NewTier2Modal(runID, p, m.theme)
+				m.tier2Modal = &modal
+				m.tier1Modal = nil
+			} else {
+				modal := NewTier1Modal(runID, p, m.theme)
+				m.tier1Modal = &modal
+				m.tier2Modal = nil
+			}
+		}
+
+	case "approval_resolved":
+		if p, err := client.DecodePayload[client.ApprovalResolvedPayload](env); err == nil {
+			if m.tier1Modal != nil && m.tier1Modal.ApprovalID() == p.ApprovalID {
+				m.tier1Modal = nil
+			}
+			if m.tier2Modal != nil && m.tier2Modal.ApprovalID() == p.ApprovalID {
+				m.tier2Modal = nil
+			}
+			m.insertToolNoteBeforeActiveAssistant(
+				fmt.Sprintf("HITL %s (audit: %s)", p.Status, p.AuditLogID),
+			)
 		}
 
 	case "spend_warning":
@@ -380,6 +501,8 @@ func (m *Model) finishStreaming() {
 	m.streaming = false
 	m.activeTool = ""
 	m.activeStream = nil
+	m.tier1Modal = nil
+	m.tier2Modal = nil
 	if m.streamCancel != nil {
 		m.streamCancel()
 		m.streamCancel = nil
@@ -456,12 +579,17 @@ func (m Model) View() string {
 	banner := RenderBanner(m.width, m.height, m.bannerUserCollapsed, m.provider, m.activeModel)
 	boxWidth := maxInt(26, m.width-2)
 	chatBox := m.theme.ChatBox.Width(boxWidth).Render(m.viewport.View())
-	inputBox := m.theme.InputBox.Width(boxWidth).Render(m.input.View())
+	bottomPanel := m.theme.InputBox.Width(boxWidth).Render(m.input.View())
+	if m.tier2Modal != nil {
+		bottomPanel = m.tier2Modal.View(m.width)
+	} else if m.tier1Modal != nil {
+		bottomPanel = m.tier1Modal.View(m.width)
+	}
 	status := m.theme.StatusBar.Width(maxInt(26, m.width)).Render(m.renderStatusBar())
 	return strings.Join([]string{
 		m.theme.Banner.Render(banner),
 		chatBox,
-		inputBox,
+		bottomPanel,
 		status,
 	}, "\n")
 }
@@ -525,6 +653,13 @@ func waitForNextSSE(stream <-chan client.StreamItem) tea.Cmd {
 			return sseStreamClosedMsg{err: item.Err}
 		}
 		return sseEventMsg{envelope: *item.Envelope}
+	}
+}
+
+func submitApprovalCmd(api DaemonAPI, approvalID string, req client.ApprovalDecisionRequest) tea.Cmd {
+	return func() tea.Msg {
+		resp, err := api.SubmitApproval(context.Background(), approvalID, req)
+		return approvalSubmitResultMsg{approvalID: approvalID, resp: resp, err: err}
 	}
 }
 

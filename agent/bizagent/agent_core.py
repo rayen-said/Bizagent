@@ -298,6 +298,15 @@ def _build_mock_llm_model() -> Model:
                     tool_return = part.content
 
         if tool_return is not None and isinstance(tool_return, dict):
+            if tool_return.get("status") == "denied_by_user":
+                yield f"Action cancelled by user ({tool_return.get('tool', 'tool')})."
+                return
+            if tool_return.get("server") == "gmail" and tool_return.get("sent"):
+                yield f"Email sent to {tool_return.get('to')} with subject '{tool_return.get('subject')}'."
+                return
+            if tool_return.get("server") == "quickbooks" and tool_return.get("paid"):
+                yield f"Paid QuickBooks bill {tool_return.get('bill_id')} (${tool_return.get('amount')})."
+                return
             row_count = tool_return.get("row_count", 0)
             numeric = tool_return.get("numeric_summary") or {}
             amount_stats = numeric.get("amount") or (
@@ -309,12 +318,40 @@ def _build_mock_llm_model() -> Model:
             yield f"- **Net Total:** ${net_sum:.2f}\n"
             return
 
-        # Extract referenced CSV path from the latest user prompt
+        # Extract referenced CSV path or mock MCP trigger from the latest user prompt
         user_text = ""
         if isinstance(last_msg, ModelRequest):
             for part in last_msg.parts:
                 if part.part_kind == "user-prompt":
                     user_text += " " + str(part.content)
+        if "MOCK_SEND_EMAIL" in user_text:
+            yield {
+                0: DeltaToolCall(
+                    name="gmail_send_email",
+                    json_args=json.dumps(
+                        {
+                            "to": "client@acme.example",
+                            "subject": "Draft Invoice",
+                            "body": "Please see attached invoice.",
+                        }
+                    ),
+                )
+            }
+            return
+        if "MOCK_PAY_BILL" in user_text:
+            yield {
+                0: DeltaToolCall(
+                    name="quickbooks_pay_bill",
+                    json_args=json.dumps(
+                        {
+                            "bill_id": "BILL-505",
+                            "vendor": "CloudCo",
+                            "amount": 450.0,
+                        }
+                    ),
+                )
+            }
+            return
         match = csv_re.search(user_text)
         if match:
             yield {
