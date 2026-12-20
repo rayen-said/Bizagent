@@ -23,6 +23,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import SecretStr, ValidationError
 
+from bizagent.agent_core import execute_agent_run
 from bizagent.memory import SQLiteMemoryStore
 from bizagent.router import BYOKCredentials, test_provider_connection
 from bizagent.schemas import (
@@ -348,6 +349,7 @@ class DaemonState:
         heartbeat_interval_sec: float = 15.0,
         shutdown_callback: Callable[[], None] | None = None,
         workspace_root: Path | None = None,
+        test_model: Any | None = None,
     ) -> None:
         self.home_dir = home_dir or Path(
             os.environ.get("BIZAGENT_HOME", str(Path.home() / ".bizagent"))
@@ -362,9 +364,10 @@ class DaemonState:
         self.store: DaemonStore = (
             store if store is not None else SQLiteMemoryStore(self.home_dir / "state.db")
         )
-        self.run_executor: RunExecutor = run_executor or default_placeholder_executor
+        self.run_executor: RunExecutor = run_executor or execute_agent_run
         self.heartbeat_interval_sec = heartbeat_interval_sec
         self.shutdown_callback = shutdown_callback
+        self.test_model = test_model
 
         # Strictly in-memory BYOK credentials (never written to disk or state.db).
         self.credentials: BYOKCredentials | None = None
