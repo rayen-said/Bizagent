@@ -21,6 +21,7 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls
 from bizagent.audit import AuditLogger, SpendTracker
 from bizagent.deps import AgentDeps, load_profile_markdown
 from bizagent.mcp_bus import build_policy_process_tool_call
+from bizagent.pii import PIIScrubber
 from bizagent.policy import HITLPolicyGate
 from bizagent.router import (
     build_pydantic_model,
@@ -178,6 +179,17 @@ def create_bizagent(
             actor="agent",
             details={"arguments": arguments, "duration_ms": duration_ms},
         )
+        if ctx.deps.credentials.provider != "ollama":
+            scrubber = PIIScrubber()
+            scrubbed_result, counts = scrubber.scrub_data(result)
+            if counts:
+                AuditLogger(ctx.deps.memory).log_pii_redaction(
+                    session_id=ctx.deps.session_id,
+                    run_id=ctx.deps.run_id,
+                    source=f"tool:{tool_name}",
+                    counts=counts,
+                )
+            return scrubbed_result
         return result
 
     @agent.tool
@@ -393,6 +405,18 @@ async def execute_agent_run(
         run_id=run.run_id,
     )
 
+    llm_prompt = composed_prompt
+    if creds.provider != "ollama":
+        scrubber = PIIScrubber()
+        llm_prompt, prompt_pii_counts = scrubber.scrub_text(composed_prompt)
+        if prompt_pii_counts:
+            audit_logger.log_pii_redaction(
+                session_id=run.session_id,
+                run_id=run.run_id,
+                source="user_prompt",
+                counts=prompt_pii_counts,
+            )
+
     deps = AgentDeps(
         session_id=run.session_id,
         run_id=run.run_id,
@@ -417,7 +441,7 @@ async def execute_agent_run(
 
     try:
         async with agent.run_stream(
-            composed_prompt,
+            llm_prompt,
             deps=deps,
             message_history=message_history,
         ) as result:

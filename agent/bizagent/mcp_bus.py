@@ -22,7 +22,9 @@ from pydantic_ai.mcp import (
     StreamableHttpTransport,
 )
 
+from bizagent.audit import AuditLogger
 from bizagent.mcp_servers import SUPPORTED_BUILTIN_SERVERS
+from bizagent.pii import PIIScrubber
 from bizagent.schemas import ToolStatusPayload
 
 
@@ -332,6 +334,17 @@ def build_policy_process_tool_call(server_name: str) -> ProcessToolCallback:
                 "hitl_audit_log_id": decision.audit_log_id,
             },
         )
+        if ctx.deps.credentials.provider != "ollama":
+            scrubber = PIIScrubber()
+            scrubbed, counts = scrubber.scrub_data(result)
+            if counts:
+                AuditLogger(ctx.deps.memory).log_pii_redaction(
+                    session_id=ctx.deps.session_id,
+                    run_id=ctx.deps.run_id,
+                    source=f"mcp:{qualified_name}",
+                    counts=counts,
+                )
+            return scrubbed
         return result
 
     return _intercept
