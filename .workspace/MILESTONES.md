@@ -20,12 +20,12 @@
 4. [ ] **Step 2.4 (A1.4):** Build first-run `Huh?` onboarding wizard for provider selection, BYOK key entry, OS keyring storage, and connection test (`cli/`)
 5. [ ] **Step 2.5 (A1.5):** Build Bubble Tea TUI app featuring collapsible ASCII banner (`<80` cols), scrollable Glamour chat viewport, input box, and token/cost status bar (`cli/`)
 6. [ ] **Step 2.6 (A1.6):** Add `--no-icons` ASCII fallback and light/dark terminal `AdaptiveColor` theming (`cli/`)
-7. [ ] **Step 2.7 (B1.1):** Initialize Python `uv` project with `pydantic-ai`, `fastapi`, `uvicorn`, `pdfplumber`, and `polars` (`agent/pyproject.toml`)
-8. [ ] **Step 2.8 (B1.2):** Implement BYOK multi-provider factory (OpenAI, Anthropic, Gemini, Ollama) with `tier_fast` / `tier_reasoning` routing (`agent/bizagent/router.py`)
-9. [ ] **Step 2.9 (B1.3):** Implement FastAPI/Uvicorn local daemon on Unix socket / `127.0.0.1` with SSE streaming endpoint (`agent/bizagent/server.py`)
-10. [ ] **Step 2.10 (B1.4):** Implement SQLite `state.db` persistence covering `sessions`, `messages`, FTS5 index, `approval_queue`, and `audit_log` (`agent/bizagent/memory.py`)
-11. [ ] **Step 2.11 (B1.5):** Implement Tier 0 read-only local tools for CSV extraction (`polars`), PDF extraction (`pdfplumber`), and SQLite queries (`agent/bizagent/`)
-12. [ ] **Step 2.12 (B1.6):** Implement PydanticAI Agent wired with `RunContext` dependencies: BYOK creds, memory handle, `profile.md`, and policy gate (`agent/bizagent/`)
+7. [x] **Step 2.7 (B1.1):** Initialize Python `uv` project with `pydantic-ai`, `fastapi`, `uvicorn`, `pdfplumber`, and `polars` (`agent/pyproject.toml`)
+8. [x] **Step 2.8 (B1.2):** Implement BYOK multi-provider factory (OpenAI, Anthropic, Gemini, Ollama) with `tier_fast` / `tier_reasoning` routing (`agent/bizagent/router.py`)
+9. [x] **Step 2.9 (B1.3):** Implement FastAPI/Uvicorn local daemon on Unix socket / `127.0.0.1` with SSE streaming endpoint (`agent/bizagent/server.py`)
+10. [x] **Step 2.10 (B1.4):** Implement SQLite `state.db` persistence covering `sessions`, `messages`, FTS5 index, `approval_queue`, and `audit_log` (`agent/bizagent/memory.py`)
+11. [x] **Step 2.11 (B1.5):** Implement Tier 0 read-only local tools for CSV extraction (`polars`), PDF extraction (`pdfplumber`), and SQLite queries (`agent/bizagent/`)
+12. [x] **Step 2.12 (B1.6):** Implement PydanticAI Agent wired with `RunContext` dependencies: BYOK creds, memory handle, `profile.md`, and policy gate (`agent/bizagent/`)
 13. [ ] **Step 2.13 (A1.7 & B1.7):** Wire Go TUI to daemon for token streaming and Markdown rendering, and run Phase 1 end-to-end acceptance verification (`cli/`, `agent/`)
 
 ## Milestone 3: Phase 2 — MCP SaaS Bus & 3-Tier HITL Gates
