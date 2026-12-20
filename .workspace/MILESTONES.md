@@ -60,7 +60,7 @@
 **Goal:** Harden script execution and spend enforcement, package distributable Go/Python artifacts, and record onboarding/workflow demos.
 **Acceptance Criteria:** Depends on Milestone 4. Dynamic Python scripts execute inside Docker isolation, strict spend cutoffs warn and block over-budget calls, release builds succeed via GoReleaser/installer, and VHS `.tape` demos render cleanly.
 
-1. [ ] **Step 5.1 (P4.1):** Implement Docker sandbox execution for dynamic Python data scripts (`agent/bizagent/`)
-2. [ ] **Step 5.2 (P4.2):** Enforce strict daily/monthly BYOK spend cutoffs with pre-call TUI warnings before expensive requests (`agent/bizagent/audit.py`, `cli/`)
-3. [ ] **Step 5.3 (P4.3):** Configure GoReleaser builds for the Go CLI and an installer/launcher for the local Python daemon (`.`)
-4. [ ] **Step 5.4 (P4.4):** Record VHS demo scripts (`.tape`) covering onboarding and core small-business workflows (`.`)
+1. [x] **Step 5.1 (P4.1):** Implement Docker sandbox execution for dynamic Python data scripts (`agent/bizagent/`)
+2. [x] **Step 5.2 (P4.2):** Enforce strict daily/monthly BYOK spend cutoffs with pre-call TUI warnings before expensive requests (`agent/bizagent/audit.py`, `cli/`)
+3. [x] **Step 5.3 (P4.3):** Configure GoReleaser builds for the Go CLI and an installer/launcher for the local Python daemon (`.`)
+4. [x] **Step 5.4 (P4.4):** Record VHS demo scripts (`.tape`) covering onboarding and core small-business workflows (`.`)
