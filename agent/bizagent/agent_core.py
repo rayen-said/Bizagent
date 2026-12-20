@@ -396,12 +396,25 @@ def _build_mock_llm_model() -> Model:
             yield f"- **Net Total:** ${net_sum:.2f}\n"
             return
 
-        # Extract referenced CSV path or mock MCP trigger from the latest user prompt
+        # Extract referenced CSV path or mock trigger from the latest user prompt
         user_text = ""
+        system_text = ""
+        for msg in messages:
+            if isinstance(msg, ModelRequest):
+                for part in msg.parts:
+                    if part.part_kind == "system-prompt":
+                        system_text += "\n" + str(part.content)
         if isinstance(last_msg, ModelRequest):
             for part in last_msg.parts:
                 if part.part_kind == "user-prompt":
                     user_text += " " + str(part.content)
+        if "SLOW_RECONCILE" in user_text:
+            playbooks = re.findall(r"### Playbook:\s*([A-Za-z0-9_\-]+)", system_text)
+            yield "Starting reconciliation...\n"
+            await asyncio.sleep(1.2)
+            loaded = ", ".join(playbooks) if playbooks else "none"
+            yield f"Reconciliation complete. Loaded playbooks: {loaded}."
+            return
         if "MOCK_SEND_EMAIL" in user_text:
             yield {
                 0: DeltaToolCall(
