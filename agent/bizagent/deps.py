@@ -99,3 +99,6 @@ class AgentDeps:
     workspace_root: Path
     emit_event: EventEmitter
     headless: bool = False
+    home_dir: Path | None = None
+    user_prompt: str = ""
+    skill_manager: Any | None = None

@@ -19,10 +19,11 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
 from bizagent.audit import AuditLogger, SpendTracker
-from bizagent.deps import AgentDeps, load_profile_markdown
+from bizagent.deps import AgentDeps
 from bizagent.mcp_bus import build_policy_process_tool_call
 from bizagent.pii import PIIScrubber
 from bizagent.policy import HITLPolicyGate
+from bizagent.profile import load_dynamic_profile
 from bizagent.router import (
     build_pydantic_model,
     redact_secret,
@@ -67,9 +68,14 @@ def create_bizagent(
         toolsets=list(toolsets) if toolsets else None,
     )
 
-    @agent.system_prompt
+    @agent.system_prompt(dynamic=True)
     def _inject_profile(ctx: RunContext[AgentDeps]) -> str:
-        profile_md = load_profile_markdown(ctx.deps.profile_path)
+        profile_md = load_dynamic_profile(
+            ctx.deps.home_dir,
+            ctx.deps.workspace_root,
+            explicit_path=ctx.deps.profile_path,
+            scrub_secrets=True,
+        )
         if not profile_md:
             return ""
         return f"## Business Profile (`profile.md`)\n{profile_md}"
@@ -468,6 +474,8 @@ async def execute_agent_run(
         workspace_root=state.workspace_root,
         emit_event=run.emit,
         headless=run.request.headless,
+        home_dir=state.home_dir,
+        user_prompt=run.request.prompt,
     )
 
     mcp_toolsets = state.mcp_bus.build_toolsets(
