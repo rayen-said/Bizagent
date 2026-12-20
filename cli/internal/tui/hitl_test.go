@@ -92,3 +92,90 @@ func TestTier1ModalNoIconsIsStrictlyASCII(t *testing.T) {
 		}
 	}
 }
+
+func sampleTier2Payload(mode string) client.ApprovalRequiredPayload {
+	srv := "quickbooks"
+	var phrase *string
+	if mode == "phrase" {
+		p := "CONFIRM PAY BILL"
+		phrase = &p
+	}
+	return client.ApprovalRequiredPayload{
+		ApprovalID: "apr_t2_1",
+		ToolCallID: "tc_2",
+		ToolName:   "quickbooks_pay_bill",
+		MCPServer:  &srv,
+		Tier:       2,
+		Title:      "Quickbooks: Pay Bill",
+		RiskReason: "High-risk irreversible action 'pay_bill' (Tier 2)",
+		Arguments: map[string]any{
+			"bill_id": "BILL-99",
+			"vendor":  "CloudCo",
+			"amount":  450.0,
+		},
+		Preview: client.ApprovalPreview{
+			Format:  "diff",
+			Content: "--- server: quickbooks\n+++ tool: quickbooks_pay_bill\n+ bill_id: BILL-99\n+ amount: 450",
+		},
+		Tier2Challenge: &client.Tier2Challenge{
+			Mode:           mode,
+			ExpectedPhrase: phrase,
+		},
+		ExpiresAt: "2026-12-20T05:00:00Z",
+	}
+}
+
+func TestTier2ModalPhrasePINRetryAndDeny(t *testing.T) {
+	// 1) Phrase submission
+	m := NewTier2Modal("run_2", sampleTier2Payload("phrase"), theme.New(false))
+	for _, r := range "CONFIRM PAY BILL" {
+		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected submit cmd on Enter")
+	}
+	msg := cmd().(ApprovalDecisionMsg)
+	if msg.Request.Decision != "approve" || msg.Request.Signoff == nil || msg.Request.Signoff.Mode != "phrase" || msg.Request.Signoff.Value != "CONFIRM PAY BILL" {
+		t.Fatalf("unexpected Tier 2 phrase msg: %+v", msg)
+	}
+
+	// 2) Server rejection SetError keeps modal open, shows error, and clears input for retry
+	m.SetError("Tier 2 confirmation phrase did not match.")
+	if !strings.Contains(m.View(90), "did not match") {
+		t.Fatalf("expected inline error in Tier 2 modal view, got:\n%s", m.View(90))
+	}
+
+	// 3) Esc denies immediately
+	_, denyCmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if denyCmd == nil {
+		t.Fatal("expected deny cmd on Esc")
+	}
+	denyMsg := denyCmd().(ApprovalDecisionMsg)
+	if denyMsg.Request.Decision != "deny" {
+		t.Fatalf("expected deny on Esc, got %+v", denyMsg)
+	}
+
+	// 4) PIN mode uses masked input and strictly 7-bit ASCII under --no-icons
+	pinModal := NewTier2Modal("run_2", sampleTier2Payload("pin"), theme.New(true))
+	if pinModal.Mode() != "pin" {
+		t.Fatalf("expected pin mode, got %q", pinModal.Mode())
+	}
+	for _, r := range "8421" {
+		pinModal, _ = pinModal.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	asciiView := pinModal.View(90)
+	if strings.Contains(asciiView, "8421") {
+		t.Fatalf("PIN must be masked in Tier 2 modal view:\n%s", asciiView)
+	}
+	for _, r := range asciiView {
+		if r > 127 {
+			t.Fatalf("non-ASCII rune %U found in Tier 2 --no-icons modal:\n%s", r, asciiView)
+		}
+	}
+	_, pinCmd := pinModal.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	pinMsg := pinCmd().(ApprovalDecisionMsg)
+	if pinMsg.Request.Signoff == nil || pinMsg.Request.Signoff.Mode != "pin" || pinMsg.Request.Signoff.Value != "8421" {
+		t.Fatalf("unexpected PIN signoff msg: %+v", pinMsg)
+	}
+}
