@@ -18,13 +18,12 @@ from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRe
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
+from bizagent.audit import AuditLogger, SpendTracker
 from bizagent.deps import AgentDeps, load_profile_markdown
 from bizagent.mcp_bus import build_policy_process_tool_call
 from bizagent.policy import HITLPolicyGate
 from bizagent.router import (
     build_pydantic_model,
-    estimate_cost_usd,
-    get_context_window,
     redact_secret,
     select_tier,
 )
@@ -34,9 +33,7 @@ from bizagent.schemas import (
     RunFailedPayload,
     RunStartedPayload,
     RunUsageSummary,
-    SpendWarningPayload,
     TextDeltaPayload,
-    TokenUsagePayload,
     ToolStatusPayload,
 )
 from bizagent.tools import csv_extract, pdf_extract, sqlite_query
@@ -340,64 +337,25 @@ async def execute_agent_run(
         )
         return
 
-    # 1) Spend cap pre-check
-    daily_spend, monthly_spend = state.store.get_spend_totals()
-    if creds.provider != "ollama":
-        if creds.daily_cap_usd > 0 and daily_spend >= creds.daily_cap_usd:
-            await run.emit(
-                "spend_warning",
-                SpendWarningPayload(
-                    severity="cutoff_blocked",
-                    period="daily",
-                    estimated_call_cost_usd=0.0,
-                    current_spend_usd=daily_spend,
-                    cap_usd=creds.daily_cap_usd,
-                    message=f"Daily BYOK spend cap (${creds.daily_cap_usd:.2f}) reached.",
-                ).model_dump(),
-            )
-            await run.emit(
-                "run_failed",
-                RunFailedPayload(
-                    code="SPEND_CAP_EXCEEDED",
-                    message=f"Daily BYOK spend cap (${creds.daily_cap_usd:.2f}) reached.",
-                    recoverable=False,
-                ).model_dump(),
-            )
-            return
-        if creds.monthly_cap_usd > 0 and monthly_spend >= creds.monthly_cap_usd:
-            await run.emit(
-                "spend_warning",
-                SpendWarningPayload(
-                    severity="cutoff_blocked",
-                    period="monthly",
-                    estimated_call_cost_usd=0.0,
-                    current_spend_usd=monthly_spend,
-                    cap_usd=creds.monthly_cap_usd,
-                    message=f"Monthly BYOK spend cap (${creds.monthly_cap_usd:.2f}) reached.",
-                ).model_dump(),
-            )
-            await run.emit(
-                "run_failed",
-                RunFailedPayload(
-                    code="SPEND_CAP_EXCEEDED",
-                    message=f"Monthly BYOK spend cap (${creds.monthly_cap_usd:.2f}) reached.",
-                    recoverable=False,
-                ).model_dump(),
-            )
-            return
-        if creds.daily_cap_usd > 0 and daily_spend >= 0.8 * creds.daily_cap_usd:
-            pct = int((daily_spend / creds.daily_cap_usd) * 100)
-            await run.emit(
-                "spend_warning",
-                SpendWarningPayload(
-                    severity="warning",
-                    period="daily",
-                    estimated_call_cost_usd=0.0,
-                    current_spend_usd=daily_spend,
-                    cap_usd=creds.daily_cap_usd,
-                    message=f"Daily BYOK spend is at {pct}% (${daily_spend:.2f} / ${creds.daily_cap_usd:.2f}).",
-                ).model_dump(),
-            )
+    # 1) Spend cap pre-check via SpendTracker
+    audit_logger = AuditLogger(state.store)
+    spend_tracker = SpendTracker(state.store, audit_logger)
+    budget = spend_tracker.check_pre_call_budget(
+        creds, session_id=run.session_id, run_id=run.run_id
+    )
+    if budget.warning is not None:
+        await run.emit("spend_warning", budget.warning.model_dump())
+    if not budget.allowed:
+        assert budget.warning is not None
+        await run.emit(
+            "run_failed",
+            RunFailedPayload(
+                code="SPEND_CAP_EXCEEDED",
+                message=budget.warning.message,
+                recoverable=False,
+            ).model_dump(),
+        )
+        return
 
     # 2) Resolve model & tier
     tier = select_tier(run.request.tier_preference, run.request.prompt)
@@ -472,20 +430,19 @@ async def execute_agent_run(
                     )
 
             final_text = "".join(chunks)
-            usage_obj = result.usage
-            input_tokens = int(getattr(usage_obj, "input_tokens", 0) or 0)
-            output_tokens = int(getattr(usage_obj, "output_tokens", 0) or 0)
-            cached_tokens = int(getattr(usage_obj, "cache_read_tokens", 0) or 0)
-            total_tokens = int(
-                getattr(usage_obj, "total_tokens", 0) or (input_tokens + output_tokens)
-            )
-            run_cost_usd = estimate_cost_usd(
-                creds.provider,
-                model_name,
+            (
                 input_tokens,
                 output_tokens,
-                cached_input_tokens=cached_tokens,
+                cached_tokens,
+                total_tokens,
+                run_cost_usd,
+            ) = spend_tracker.summarize_usage(
+                session_id=run.session_id,
+                run_id=run.run_id,
+                creds=creds,
+                model_name=model_name,
                 tier=tier,
+                usage_obj=result.usage,
             )
 
             raw_all_msgs = result.all_messages_json()
@@ -509,34 +466,18 @@ async def execute_agent_run(
             if callable(update_ctx):
                 update_ctx(run.session_id, total_tokens)
 
-            session_detail = state.store.get_session(run.session_id)
-            session_cost = session_detail.total_cost_usd if session_detail else run_cost_usd
-            new_daily, new_monthly = state.store.get_spend_totals()
-            ctx_window = get_context_window(creds.provider, model_name)
-            ctx_pct = round((total_tokens / ctx_window) * 100.0, 2) if ctx_window > 0 else 0.0
-
-            await run.emit(
-                "token_usage",
-                TokenUsagePayload(
-                    provider=creds.provider,
-                    model=model_name,
-                    tier=tier,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    cached_input_tokens=cached_tokens,
-                    total_tokens=total_tokens,
-                    call_cost_usd=run_cost_usd,
-                    run_cost_usd=run_cost_usd,
-                    session_cost_usd=session_cost,
-                    daily_spend_usd=new_daily,
-                    daily_cap_usd=creds.daily_cap_usd,
-                    monthly_spend_usd=new_monthly,
-                    monthly_cap_usd=creds.monthly_cap_usd,
-                    context_used_tokens=total_tokens,
-                    context_window_tokens=ctx_window,
-                    context_utilization_pct=ctx_pct,
-                ).model_dump(),
+            token_usage_payload = spend_tracker.build_token_usage_payload(
+                session_id=run.session_id,
+                creds=creds,
+                model_name=model_name,
+                tier=tier,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cached_tokens=cached_tokens,
+                total_tokens=total_tokens,
+                run_cost_usd=run_cost_usd,
             )
+            await run.emit("token_usage", token_usage_payload.model_dump())
 
             await run.emit(
                 "run_completed",
