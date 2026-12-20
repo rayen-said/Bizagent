@@ -17,12 +17,13 @@ import (
 
 // EnsureOptions controls daemon discovery and optional auto-launch.
 type EnsureOptions struct {
-	HomeDir       string
-	AgentDir      string
-	AutoStart     bool
-	Port          int
-	StartTimeout  time.Duration
-	ExtraEnv      []string
+	HomeDir      string
+	AgentDir     string
+	AutoStart    bool
+	Port         int
+	StartTimeout time.Duration
+	ExtraEnv     []string
+	KeepDetached bool
 }
 
 // LaunchResult returns the connected Client plus any child process handle if started by this call.
@@ -30,6 +31,73 @@ type LaunchResult struct {
 	Client  *client.Client
 	Started bool
 	Cmd     *exec.Cmd
+}
+
+// DaemonStatus summarizes local daemon reachability and stale-descriptor state.
+type DaemonStatus struct {
+	Running         bool                     `json:"running"`
+	StaleDescriptor bool                     `json:"stale_descriptor"`
+	Descriptor      *client.DaemonDescriptor `json:"descriptor,omitempty"`
+	Health          *client.HealthResponse   `json:"health,omitempty"`
+}
+
+// Status probes <homeDir>/daemon.json and GET /v1/health.
+func Status(ctx context.Context, homeDir string) DaemonStatus {
+	desc, err := client.LoadDescriptor(homeDir)
+	if err != nil {
+		return DaemonStatus{Running: false}
+	}
+	c, err := client.NewFromDescriptor(desc)
+	if err != nil {
+		return DaemonStatus{Running: false, StaleDescriptor: true, Descriptor: desc}
+	}
+	hCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	health, err := c.Health(hCtx)
+	if err != nil {
+		return DaemonStatus{Running: false, StaleDescriptor: true, Descriptor: desc}
+	}
+	return DaemonStatus{
+		Running:    true,
+		Descriptor: desc,
+		Health:     health,
+	}
+}
+
+// StopAndWait requests graceful (or forced) shutdown and waits for daemon.json removal and endpoint exit.
+func StopAndWait(ctx context.Context, homeDir string, force bool, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	st := Status(ctx, homeDir)
+	if !st.Running {
+		if st.StaleDescriptor {
+			_ = os.Remove(client.DescriptorPath(homeDir))
+		}
+		return nil
+	}
+	c, err := client.NewFromDescriptor(st.Descriptor)
+	if err != nil {
+		return err
+	}
+	if _, err := c.Shutdown(ctx, force); err != nil {
+		return err
+	}
+
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		_, statErr := os.Stat(client.DescriptorPath(homeDir))
+		hCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+		_, hErr := c.Health(hCtx)
+		cancel()
+		if os.IsNotExist(statErr) && hErr != nil {
+			// Brief settle on Windows so daemon.log/state.db file handles finish closing.
+			time.Sleep(100 * time.Millisecond)
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("daemon shutdown requested, but endpoint remained reachable after %s", timeout)
 }
 
 // FindAgentDir locates the Python agent/ directory containing pyproject.toml.
@@ -88,6 +156,9 @@ func EnsureRunning(ctx context.Context, opts EnsureOptions) (*LaunchResult, erro
 		return nil, fmt.Errorf("local bizagent daemon is not running (run `bizagent daemon start`)")
 	}
 
+	// Clean up stale daemon.json left behind by a crashed previous daemon before spawning.
+	_ = os.Remove(client.DescriptorPath(opts.HomeDir))
+
 	agentDir, err := FindAgentDir(opts.AgentDir)
 	if err != nil {
 		return nil, err
@@ -104,6 +175,7 @@ func EnsureRunning(ctx context.Context, opts EnsureOptions) (*LaunchResult, erro
 	}
 	cmd.Dir = agentDir
 	cmd.Env = append(os.Environ(), opts.ExtraEnv...)
+	configureDetached(cmd)
 
 	// Redirect daemon logs to <homeDir>/daemon.log so TUI stdout/stderr stays clean.
 	if err := os.MkdirAll(opts.HomeDir, 0o700); err != nil {
@@ -140,6 +212,9 @@ func EnsureRunning(ctx context.Context, opts EnsureOptions) (*LaunchResult, erro
 			_, hErr := c.Health(hCtx)
 			cancel()
 			if hErr == nil {
+				if opts.KeepDetached && cmd.Process != nil {
+					_ = cmd.Process.Release()
+				}
 				return &LaunchResult{Client: c, Started: true, Cmd: cmd}, nil
 			}
 		}

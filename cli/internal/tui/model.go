@@ -35,6 +35,8 @@ type ModelOptions struct {
 	MonthlyCapUSD       float64
 	InitialDailySpend   float64
 	InitialMonthlySpend float64
+	InitialMessages     []client.MessageRecord
+	AttachRunID         string
 	NoIcons             bool
 	DarkBackground      bool
 }
@@ -135,6 +137,20 @@ func NewModel(opts ModelOptions) Model {
 		monthlyCap = 50.0
 	}
 
+	var initEntries []ChatEntry
+	for _, rec := range opts.InitialMessages {
+		initEntries = append(initEntries, ChatEntry{
+			Role:    rec.Role,
+			Content: rec.Content,
+		})
+	}
+	streaming := false
+	activeRunID := strings.TrimSpace(opts.AttachRunID)
+	if activeRunID != "" {
+		streaming = true
+		initEntries = append(initEntries, ChatEntry{Role: "assistant", Content: "", Streaming: true})
+	}
+
 	m := Model{
 		api:             opts.Client,
 		sessionID:       opts.SessionID,
@@ -153,6 +169,9 @@ func NewModel(opts ModelOptions) Model {
 		height:          24,
 		viewport:        vp,
 		input:           ti,
+		entries:         initEntries,
+		streaming:       streaming,
+		activeRunID:     activeRunID,
 	}
 	m.relayout()
 	m.refreshViewport()
@@ -160,6 +179,11 @@ func NewModel(opts ModelOptions) Model {
 }
 
 func (m Model) Init() tea.Cmd {
+	if m.activeRunID != "" && m.api != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		_ = cancel // cancelled on quit/finish via runStartedMsg stream lifecycle
+		return tea.Batch(textinput.Blink, attachRunCmd(ctx, m.api, m.activeRunID))
+	}
 	return textinput.Blink
 }
 
@@ -447,6 +471,20 @@ func (m *Model) handleSSEEvent(env client.SSEEnvelope) {
 			m.spendWarning = p.Message
 		}
 
+	case "context_compacted":
+		if p, err := client.DecodePayload[client.ContextCompactedPayload](env); err == nil {
+			if p.ContextWindowTokens > 0 {
+				m.contextPct = (float64(p.AfterTokens) / float64(p.ContextWindowTokens)) * 100.0
+			}
+			m.entries = append(m.entries, ChatEntry{
+				Role: "system",
+				Content: fmt.Sprintf(
+					"Context auto-compacted: %d -> %d tokens (triggered at %.1f%%)",
+					p.BeforeTokens, p.AfterTokens, p.TriggerPct,
+				),
+			})
+		}
+
 	case "run_completed":
 		if p, err := client.DecodePayload[client.RunCompletedPayload](env); err == nil {
 			if p.FinalText != "" {
@@ -617,6 +655,16 @@ func (m Model) renderStatusBar() string {
 		m.dailySpendUSD,
 		m.dailyCapUSD,
 	)
+}
+
+func attachRunCmd(ctx context.Context, api DaemonAPI, runID string) tea.Cmd {
+	return func() tea.Msg {
+		stream, err := api.StreamRunEvents(ctx, runID, 0)
+		if err != nil {
+			return runErrMsg{err: err}
+		}
+		return runStartedMsg{runID: runID, stream: stream}
+	}
 }
 
 func startRunCmd(

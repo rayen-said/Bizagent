@@ -11,13 +11,17 @@ import (
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 
+	"github.com/hermes/bizagent/cli/internal/client"
 	"github.com/hermes/bizagent/cli/internal/config"
 	"github.com/hermes/bizagent/cli/internal/daemon"
 	"github.com/hermes/bizagent/cli/internal/tui"
 )
 
 func newTUICmd(rootOpts *RootOptions) *cobra.Command {
-	var sessionID string
+	var (
+		sessionID string
+		resume    bool
+	)
 
 	cmd := &cobra.Command{
 		Use:   "tui",
@@ -36,6 +40,7 @@ func newTUICmd(rootOpts *RootOptions) *cobra.Command {
 				HomeDir:      homeDir,
 				AutoStart:    true,
 				StartTimeout: 12 * time.Second,
+				KeepDetached: true,
 			})
 			if err != nil {
 				return err
@@ -48,12 +53,28 @@ func newTUICmd(rootOpts *RootOptions) *cobra.Command {
 			}
 
 			sid := strings.TrimSpace(sessionID)
+			if sid == "" && resume {
+				sessions, listErr := c.ListSessions(cmd.Context())
+				if listErr == nil && len(sessions) > 0 {
+					sid = sessions[0].SessionID
+				}
+			}
+
+			var initialMessages []client.MessageRecord
+			var attachRunID string
 			if sid == "" {
 				ses, err := c.CreateSession(cmd.Context(), "Interactive Session")
 				if err != nil {
 					return err
 				}
 				sid = ses.SessionID
+			} else {
+				if detail, dErr := c.GetSession(cmd.Context(), sid); dErr == nil {
+					initialMessages = detail.Messages
+					if detail.ActiveRunID != nil {
+						attachRunID = *detail.ActiveRunID
+					}
+				}
 			}
 
 			var initDaily, initMonthly float64
@@ -77,6 +98,8 @@ func newTUICmd(rootOpts *RootOptions) *cobra.Command {
 				MonthlyCapUSD:       cfg.MonthlyCapUSD,
 				InitialDailySpend:   initDaily,
 				InitialMonthlySpend: initMonthly,
+				InitialMessages:     initialMessages,
+				AttachRunID:         attachRunID,
 				NoIcons:             rootOpts.NoIcons,
 				DarkBackground:      darkBg,
 			})
@@ -87,6 +110,7 @@ func newTUICmd(rootOpts *RootOptions) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&sessionID, "session", "", "Resume an existing session ID")
+	cmd.Flags().StringVar(&sessionID, "session", "", "Resume an existing session ID (re-attaches to active background runs)")
+	cmd.Flags().BoolVar(&resume, "resume", false, "Resume the most recent session")
 	return cmd
 }
