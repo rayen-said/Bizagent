@@ -1,0 +1,565 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/hermes/bizagent/cli/internal/client"
+)
+
+// DaemonAPI is the minimal daemon client surface required by the Bubble Tea TUI.
+type DaemonAPI interface {
+	StartRun(ctx context.Context, sessionID string, req client.CreateRunRequest) (*client.CreateRunResponse, error)
+	StreamRunEvents(ctx context.Context, runID string, afterSeq int) (<-chan client.StreamItem, error)
+	CancelRun(ctx context.Context, runID string) (*client.CancelRunResponse, error)
+}
+
+// ModelOptions configures a Bubble Tea TUI session.
+type ModelOptions struct {
+	Client              DaemonAPI
+	SessionID           string
+	Provider            string
+	FastModel           string
+	ReasoningModel      string
+	DailyCapUSD         float64
+	MonthlyCapUSD       float64
+	InitialDailySpend   float64
+	InitialMonthlySpend float64
+	NoIcons             bool
+	DarkBackground      bool
+}
+
+// ChatEntry represents a single rendered turn or status block in the chat viewport.
+type ChatEntry struct {
+	Role      string // "user", "assistant", "tool", "system"
+	Content   string
+	Streaming bool
+}
+
+type runStartedMsg struct {
+	runID  string
+	stream <-chan client.StreamItem
+}
+
+type sseEventMsg struct {
+	envelope client.SSEEnvelope
+}
+
+type sseStreamClosedMsg struct {
+	err error
+}
+
+type runErrMsg struct {
+	err error
+}
+
+// Model implements tea.Model for the interactive bizagent TUI.
+type Model struct {
+	api                 DaemonAPI
+	sessionID           string
+	provider            string
+	activeModel         string
+	activeTier          string
+	dailyCapUSD         float64
+	monthlyCapUSD       float64
+	dailySpendUSD       float64
+	monthlySpendUSD     float64
+	runCostUSD          float64
+	sessionCostUSD      float64
+	totalTokens         int
+	contextPct          float64
+	noIcons             bool
+	darkBackground      bool
+	glamourStyle        string
+
+	width               int
+	height              int
+	bannerUserCollapsed bool
+	viewport            viewport.Model
+	input               textinput.Model
+
+	entries      []ChatEntry
+	streaming    bool
+	activeRunID  string
+	activeStream <-chan client.StreamItem
+	streamCancel context.CancelFunc
+	activeTool   string
+	spendWarning string
+	lastErr      string
+}
+
+// NewModel creates a ready-to-run Bubble Tea TUI model.
+func NewModel(opts ModelOptions) Model {
+	ti := textinput.New()
+	ti.Placeholder = "Ask bizagent (e.g. Summarize ./bank_december.csv)..."
+	ti.Focus()
+	ti.CharLimit = 4096
+	ti.Width = 72
+
+	vp := viewport.New(78, 12)
+	vp.SetContent("Welcome to bizagent. Enter a prompt below to get started.")
+
+	styleName := "dark"
+	if opts.NoIcons {
+		styleName = "ascii"
+	} else if !opts.DarkBackground {
+		styleName = "light"
+	}
+
+	modelName := opts.FastModel
+	if modelName == "" {
+		modelName = opts.ReasoningModel
+	}
+	dailyCap := opts.DailyCapUSD
+	if dailyCap <= 0 {
+		dailyCap = 5.0
+	}
+	monthlyCap := opts.MonthlyCapUSD
+	if monthlyCap <= 0 {
+		monthlyCap = 50.0
+	}
+
+	m := Model{
+		api:             opts.Client,
+		sessionID:       opts.SessionID,
+		provider:        opts.Provider,
+		activeModel:     modelName,
+		activeTier:      "tier_fast",
+		dailyCapUSD:     dailyCap,
+		monthlyCapUSD:   monthlyCap,
+		dailySpendUSD:   opts.InitialDailySpend,
+		monthlySpendUSD: opts.InitialMonthlySpend,
+		noIcons:         opts.NoIcons,
+		darkBackground:  opts.DarkBackground,
+		glamourStyle:    styleName,
+		width:           80,
+		height:          24,
+		viewport:        vp,
+		input:           ti,
+	}
+	m.relayout()
+	m.refreshViewport()
+	return m
+}
+
+func (m Model) Init() tea.Cmd {
+	return textinput.Blink
+}
+
+// IsStreaming reports whether an agent run is currently streaming.
+func (m Model) IsStreaming() bool {
+	return m.streaming
+}
+
+// IsBannerCollapsed reports whether the ASCII banner is currently collapsed.
+func (m Model) IsBannerCollapsed() bool {
+	return ShouldCollapseBanner(m.width, m.height, m.bannerUserCollapsed)
+}
+
+// LastUsage returns the most recent token/cost telemetry rendered in the status bar.
+func (m Model) LastUsage() (tokens int, runCost, sessionCost, dailySpend float64) {
+	return m.totalTokens, m.runCostUSD, m.sessionCostUSD, m.dailySpendUSD
+}
+
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		m.relayout()
+		m.refreshViewport()
+		return m, nil
+
+	case tea.KeyMsg:
+		switch msg.Type {
+		case tea.KeyCtrlC:
+			if m.streamCancel != nil {
+				m.streamCancel()
+			}
+			return m, tea.Quit
+
+		case tea.KeyCtrlB:
+			m.bannerUserCollapsed = !m.bannerUserCollapsed
+			m.relayout()
+			m.refreshViewport()
+			return m, nil
+
+		case tea.KeyEsc:
+			if m.streaming && m.api != nil && m.activeRunID != "" {
+				runID := m.activeRunID
+				api := m.api
+				return m, func() tea.Msg {
+					_, err := api.CancelRun(context.Background(), runID)
+					if err != nil {
+						return runErrMsg{err: err}
+					}
+					return nil
+				}
+			}
+			return m, nil
+
+		case tea.KeyPgUp, tea.KeyPgDown, tea.KeyUp, tea.KeyDown:
+			var cmd tea.Cmd
+			m.viewport, cmd = m.viewport.Update(msg)
+			return m, cmd
+
+		case tea.KeyEnter:
+			prompt := strings.TrimSpace(m.input.Value())
+			if prompt == "" || m.streaming {
+				return m, nil
+			}
+			m.input.SetValue("")
+			m.lastErr = ""
+			m.spendWarning = ""
+			m.entries = append(m.entries, ChatEntry{Role: "user", Content: prompt})
+			m.entries = append(m.entries, ChatEntry{Role: "assistant", Content: "", Streaming: true})
+			m.streaming = true
+			m.refreshViewport()
+
+			if m.api == nil {
+				m.streaming = false
+				m.lastErr = "daemon client not connected"
+				m.refreshViewport()
+				return m, nil
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			m.streamCancel = cancel
+			attachments := ExtractLocalAttachments(prompt)
+			return m, startRunCmd(ctx, m.api, m.sessionID, prompt, attachments)
+		}
+
+		var cmd tea.Cmd
+		m.input, cmd = m.input.Update(msg)
+		return m, cmd
+
+	case runStartedMsg:
+		m.activeRunID = msg.runID
+		m.activeStream = msg.stream
+		return m, waitForNextSSE(msg.stream)
+
+	case sseEventMsg:
+		m.handleSSEEvent(msg.envelope)
+		if msg.envelope.IsTerminal() {
+			m.finishStreaming()
+			return m, nil
+		}
+		if m.activeStream != nil {
+			return m, waitForNextSSE(m.activeStream)
+		}
+		return m, nil
+
+	case sseStreamClosedMsg:
+		if msg.err != nil {
+			m.lastErr = msg.err.Error()
+		}
+		m.finishStreaming()
+		return m, nil
+
+	case runErrMsg:
+		m.lastErr = msg.err.Error()
+		m.finishStreaming()
+		return m, nil
+	}
+
+	var vpCmd tea.Cmd
+	m.viewport, vpCmd = m.viewport.Update(msg)
+	return m, vpCmd
+}
+
+func (m *Model) handleSSEEvent(env client.SSEEnvelope) {
+	switch env.Type {
+	case "run_started":
+		if p, err := client.DecodePayload[client.RunStartedPayload](env); err == nil {
+			m.provider = p.Provider
+			m.activeModel = p.Model
+			m.activeTier = p.Tier
+		}
+
+	case "text_delta":
+		if p, err := client.DecodePayload[client.TextDeltaPayload](env); err == nil {
+			m.appendAssistantDelta(p.Delta)
+		}
+
+	case "tool_status":
+		if p, err := client.DecodePayload[client.ToolStatusPayload](env); err == nil {
+			if p.Status == "running" || p.Status == "pending" || p.Status == "awaiting_approval" {
+				m.activeTool = fmt.Sprintf("%s (%s)", p.ToolName, p.Status)
+			} else {
+				m.activeTool = ""
+				note := fmt.Sprintf("Tool %s: %s", p.ToolName, p.Status)
+				if p.DurationMS != nil {
+					note = fmt.Sprintf("%s (%dms)", note, *p.DurationMS)
+				}
+				m.insertToolNoteBeforeActiveAssistant(note)
+			}
+		}
+
+	case "token_usage":
+		if p, err := client.DecodePayload[client.TokenUsagePayload](env); err == nil {
+			m.provider = p.Provider
+			m.activeModel = p.Model
+			m.activeTier = p.Tier
+			m.totalTokens = p.TotalTokens
+			m.runCostUSD = p.RunCostUSD
+			m.sessionCostUSD = p.SessionCostUSD
+			m.dailySpendUSD = p.DailySpendUSD
+			if p.DailyCapUSD > 0 {
+				m.dailyCapUSD = p.DailyCapUSD
+			}
+			m.monthlySpendUSD = p.MonthlySpendUSD
+			if p.MonthlyCapUSD > 0 {
+				m.monthlyCapUSD = p.MonthlyCapUSD
+			}
+			m.contextPct = p.ContextUtilizationPct
+		}
+
+	case "spend_warning":
+		if p, err := client.DecodePayload[client.SpendWarningPayload](env); err == nil {
+			m.spendWarning = p.Message
+		}
+
+	case "run_completed":
+		if p, err := client.DecodePayload[client.RunCompletedPayload](env); err == nil {
+			if p.FinalText != "" {
+				m.setFinalAssistantText(p.FinalText)
+			}
+			if p.UsageSummary.TotalTokens > 0 && m.totalTokens == 0 {
+				m.totalTokens = p.UsageSummary.TotalTokens
+				m.runCostUSD = p.UsageSummary.RunCostUSD
+			}
+		}
+
+	case "run_failed":
+		if p, err := client.DecodePayload[client.RunFailedPayload](env); err == nil {
+			m.lastErr = fmt.Sprintf("%s: %s", p.Code, p.Message)
+		}
+
+	case "run_cancelled":
+		m.entries = append(m.entries, ChatEntry{Role: "system", Content: "Run cancelled."})
+	}
+
+	m.refreshViewport()
+}
+
+func (m *Model) appendAssistantDelta(delta string) {
+	if len(m.entries) == 0 || m.entries[len(m.entries)-1].Role != "assistant" {
+		m.entries = append(m.entries, ChatEntry{Role: "assistant", Content: delta, Streaming: true})
+		return
+	}
+	m.entries[len(m.entries)-1].Content += delta
+}
+
+func (m *Model) setFinalAssistantText(finalText string) {
+	if len(m.entries) == 0 || m.entries[len(m.entries)-1].Role != "assistant" {
+		m.entries = append(m.entries, ChatEntry{Role: "assistant", Content: finalText, Streaming: false})
+		return
+	}
+	m.entries[len(m.entries)-1].Content = finalText
+	m.entries[len(m.entries)-1].Streaming = false
+}
+
+func (m *Model) insertToolNoteBeforeActiveAssistant(note string) {
+	if len(m.entries) > 0 && m.entries[len(m.entries)-1].Role == "assistant" && m.entries[len(m.entries)-1].Streaming {
+		last := m.entries[len(m.entries)-1]
+		m.entries[len(m.entries)-1] = ChatEntry{Role: "tool", Content: note}
+		m.entries = append(m.entries, last)
+		return
+	}
+	m.entries = append(m.entries, ChatEntry{Role: "tool", Content: note})
+}
+
+func (m *Model) finishStreaming() {
+	m.streaming = false
+	m.activeTool = ""
+	m.activeStream = nil
+	if m.streamCancel != nil {
+		m.streamCancel()
+		m.streamCancel = nil
+	}
+	if len(m.entries) > 0 && m.entries[len(m.entries)-1].Role == "assistant" {
+		m.entries[len(m.entries)-1].Streaming = false
+	}
+	m.refreshViewport()
+}
+
+func (m *Model) relayout() {
+	w := m.width
+	if w < 30 {
+		w = 30
+	}
+	h := m.height
+	if h < 12 {
+		h = 12
+	}
+	bannerLines := 1
+	if !ShouldCollapseBanner(w, h, m.bannerUserCollapsed) {
+		bannerLines = 7
+	}
+	// Reserve banner + borders + input box (3) + status bar (1) + spacing
+	vpHeight := h - bannerLines - 7
+	if vpHeight < 4 {
+		vpHeight = 4
+	}
+	m.viewport.Width = w - 2
+	m.viewport.Height = vpHeight
+	m.input.Width = w - 6
+}
+
+func (m *Model) refreshViewport() {
+	if len(m.entries) == 0 {
+		m.viewport.SetContent("Welcome to bizagent. Type a prompt (e.g. 'Summarize ./bank.csv') and press Enter.")
+		return
+	}
+
+	var sections []string
+	for _, entry := range m.entries {
+		switch entry.Role {
+		case "user":
+			sections = append(sections, fmt.Sprintf("> You:\n%s", entry.Content))
+		case "tool":
+			sections = append(sections, fmt.Sprintf("[tool] %s", entry.Content))
+		case "system":
+			sections = append(sections, fmt.Sprintf("[system] %s", entry.Content))
+		case "assistant":
+			body := entry.Content
+			if body == "" && entry.Streaming {
+				body = "_Thinking..._"
+			}
+			rendered := RenderMarkdown(body, m.viewport.Width, m.glamourStyle)
+			sections = append(sections, fmt.Sprintf("bizagent:\n%s", rendered))
+		}
+	}
+
+	if m.spendWarning != "" {
+		sections = append(sections, fmt.Sprintf("[!] Spend Warning: %s", m.spendWarning))
+	}
+	if m.lastErr != "" {
+		sections = append(sections, fmt.Sprintf("[ERR] %s", m.lastErr))
+	}
+
+	m.viewport.SetContent(strings.Join(sections, "\n\n"))
+	m.viewport.GotoBottom()
+}
+
+func (m Model) View() string {
+	banner := RenderBanner(m.width, m.height, m.bannerUserCollapsed, m.provider, m.activeModel)
+	bannerStyle := lipgloss.NewStyle().Bold(true)
+	chatBox := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		Width(maxInt(26, m.width-2)).
+		Render(m.viewport.View())
+
+	inputBox := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		Width(maxInt(26, m.width-2)).
+		Render(m.input.View())
+
+	status := m.renderStatusBar()
+	return strings.Join([]string{
+		bannerStyle.Render(banner),
+		chatBox,
+		inputBox,
+		status,
+	}, "\n")
+}
+
+func (m Model) renderStatusBar() string {
+	stateText := "Idle"
+	if m.streaming {
+		if m.activeTool != "" {
+			stateText = "Tool: " + m.activeTool
+		} else {
+			stateText = "Streaming..."
+		}
+	}
+	modelLabel := "unconfigured"
+	if m.provider != "" {
+		modelLabel = fmt.Sprintf("%s/%s [%s]", m.provider, m.activeModel, m.activeTier)
+	}
+	return fmt.Sprintf(
+		"%s | %s | tok:%d (%.1f%%) | run:$%.4f | day:$%.4f/$%.2f",
+		stateText,
+		modelLabel,
+		m.totalTokens,
+		m.contextPct,
+		m.runCostUSD,
+		m.dailySpendUSD,
+		m.dailyCapUSD,
+	)
+}
+
+func startRunCmd(
+	ctx context.Context,
+	api DaemonAPI,
+	sessionID, prompt string,
+	attachments []string,
+) tea.Cmd {
+	return func() tea.Msg {
+		runResp, err := api.StartRun(ctx, sessionID, client.CreateRunRequest{
+			Prompt:         prompt,
+			Attachments:    attachments,
+			Headless:       false,
+			TierPreference: "auto",
+		})
+		if err != nil {
+			return runErrMsg{err: err}
+		}
+		stream, err := api.StreamRunEvents(ctx, runResp.RunID, 0)
+		if err != nil {
+			return runErrMsg{err: err}
+		}
+		return runStartedMsg{runID: runResp.RunID, stream: stream}
+	}
+}
+
+func waitForNextSSE(stream <-chan client.StreamItem) tea.Cmd {
+	return func() tea.Msg {
+		item, ok := <-stream
+		if !ok {
+			return sseStreamClosedMsg{}
+		}
+		if item.Err != nil {
+			return sseStreamClosedMsg{err: item.Err}
+		}
+		return sseEventMsg{envelope: *item.Envelope}
+	}
+}
+
+// ExtractLocalAttachments scans prompt tokens for existing local CSV/PDF/SQLite file paths.
+func ExtractLocalAttachments(prompt string) []string {
+	var found []string
+	seen := make(map[string]bool)
+	for _, raw := range strings.Fields(prompt) {
+		tok := strings.Trim(raw, `"'.,;!?()[]{}`)
+		if tok == "" {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(tok))
+		switch ext {
+		case ".csv", ".pdf", ".db", ".sqlite", ".sqlite3":
+			if info, err := os.Stat(tok); err == nil && !info.IsDir() {
+				if !seen[tok] {
+					seen[tok] = true
+					found = append(found, tok)
+				}
+			}
+		}
+	}
+	return found
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
