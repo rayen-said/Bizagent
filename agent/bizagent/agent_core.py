@@ -80,6 +80,22 @@ def create_bizagent(
             return ""
         return f"## Business Profile (`profile.md`)\n{profile_md}"
 
+    @agent.system_prompt(dynamic=True)
+    def _inject_skills(ctx: RunContext[AgentDeps]) -> str:
+        parts: list[str] = []
+        if ctx.deps.skill_manager is not None:
+            names = ctx.deps.skill_manager.list_skill_names()
+            if names:
+                parts.append(
+                    "Available operational playbooks (callable via tool_load_skill): "
+                    + ", ".join(names)
+                )
+        for doc in ctx.deps.matched_skills:
+            parts.append(f"### Playbook: {doc.name} (`{doc.path.name}`)\n{doc.body}")
+        if not parts:
+            return ""
+        return "## Active Operational Playbooks (`SKILL.md`)\n" + "\n\n".join(parts)
+
     async def _run_tier0_tool(
         ctx: RunContext[AgentDeps],
         tool_name: str,
@@ -272,6 +288,59 @@ def create_bizagent(
             base_dir=ctx.deps.workspace_root,
         )
 
+    @agent.tool
+    async def tool_load_skill(
+        ctx: RunContext[AgentDeps],
+        query: str,
+    ) -> dict[str, Any]:
+        """Retrieve an operational SKILL.md playbook on demand via SQLite FTS5 (Tier 0)."""
+        tool_call_id = _make_tool_call_id()
+        summary = f"Loading SKILL.md playbook for '{query}'"
+        await ctx.deps.emit_event(
+            "tool_status",
+            ToolStatusPayload(
+                tool_call_id=tool_call_id,
+                tool_name="load_skill",
+                source="skill",
+                mcp_server=None,
+                tier=0,
+                status="running",
+                summary=summary,
+            ).model_dump(),
+        )
+        started = time.perf_counter()
+        docs = (
+            ctx.deps.skill_manager.get_by_name_or_search(query, limit=2)
+            if ctx.deps.skill_manager is not None
+            else []
+        )
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        await ctx.deps.emit_event(
+            "tool_status",
+            ToolStatusPayload(
+                tool_call_id=tool_call_id,
+                tool_name="load_skill",
+                source="skill",
+                mcp_server=None,
+                tier=0,
+                status="succeeded",
+                summary=f"Loaded {len(docs)} SKILL.md playbook(s)",
+                duration_ms=duration_ms,
+            ).model_dump(),
+        )
+        return {
+            "query": query,
+            "skills": [
+                {
+                    "name": d.name,
+                    "description": d.description,
+                    "path": str(d.path),
+                    "body": d.body,
+                }
+                for d in docs
+            ],
+        }
+
     return agent
 
 
@@ -460,6 +529,23 @@ async def execute_agent_run(
                 counts=prompt_pii_counts,
             )
 
+    matched_skills = state.skill_manager.retrieve_for_prompt(run.request.prompt, limit=2)
+    if matched_skills:
+        skill_names = ", ".join(s.name for s in matched_skills)
+        await run.emit(
+            "tool_status",
+            ToolStatusPayload(
+                tool_call_id=_make_tool_call_id(),
+                tool_name="skill_fts_lookup",
+                source="skill",
+                mcp_server=None,
+                tier=0,
+                status="succeeded",
+                summary=f"Loaded SKILL.md playbook(s): {skill_names}",
+                duration_ms=1,
+            ).model_dump(),
+        )
+
     deps = AgentDeps(
         session_id=run.session_id,
         run_id=run.run_id,
@@ -476,6 +562,8 @@ async def execute_agent_run(
         headless=run.request.headless,
         home_dir=state.home_dir,
         user_prompt=run.request.prompt,
+        skill_manager=state.skill_manager,
+        matched_skills=matched_skills,
     )
 
     mcp_toolsets = state.mcp_bus.build_toolsets(

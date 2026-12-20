@@ -102,3 +102,4 @@ class AgentDeps:
     home_dir: Path | None = None
     user_prompt: str = ""
     skill_manager: Any | None = None
+    matched_skills: list[Any] = field(default_factory=list)

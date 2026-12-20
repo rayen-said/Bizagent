@@ -157,9 +157,9 @@ async def test_e2e_bank_csv_summary_profile_and_multiturn_history(tmp_path: Path
 
             # Verify tool_status emitted running -> succeeded for csv_extract
             tool_events = [f["data"]["payload"] for f in frames if f["event"] == "tool_status"]
-            assert [t["status"] for t in tool_events] == ["running", "succeeded"]
-            assert tool_events[0]["tool_name"] == "csv_extract"
-            assert tool_events[0]["tier"] == 0
+            csv_events = [t for t in tool_events if t["tool_name"] == "csv_extract"]
+            assert [t["status"] for t in csv_events] == ["running", "succeeded"]
+            assert csv_events[0]["tier"] == 0
 
             # Verify streamed Markdown contains exact polars total ($1329.50)
             streamed_md = "".join(

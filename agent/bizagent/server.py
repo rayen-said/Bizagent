@@ -27,6 +27,7 @@ from bizagent.agent_core import execute_agent_run
 from bizagent.mcp_bus import MCPBus
 from bizagent.memory import SQLiteMemoryStore
 from bizagent.router import BYOKCredentials, test_provider_connection
+from bizagent.skills import SkillManager, default_skill_dirs
 from bizagent.schemas import (
     SCHEMA_VERSION,
     TERMINAL_EVENT_TYPES,
@@ -371,6 +372,10 @@ class DaemonState:
         self.shutdown_callback = shutdown_callback
         self.test_model = test_model
         self.mcp_bus: MCPBus = mcp_bus if mcp_bus is not None else MCPBus.from_home(self.home_dir)
+        self.skill_manager = SkillManager(
+            self.store, default_skill_dirs(self.home_dir, self.workspace_root)
+        )
+        self.context_window_override: int | None = None
 
         # Strictly in-memory BYOK credentials (never written to disk or state.db).
         self.credentials: BYOKCredentials | None = None
