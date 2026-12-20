@@ -23,6 +23,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import SecretStr, ValidationError
 
+from bizagent.memory import SQLiteMemoryStore
 from bizagent.router import BYOKCredentials, test_provider_connection
 from bizagent.schemas import (
     SCHEMA_VERSION,
@@ -358,7 +359,9 @@ class DaemonState:
         self.pid = os.getpid()
         self.started_monotonic = time.monotonic()
         self.started_at = utc_now_iso()
-        self.store: DaemonStore = store if store is not None else InMemoryStore()
+        self.store: DaemonStore = (
+            store if store is not None else SQLiteMemoryStore(self.home_dir / "state.db")
+        )
         self.run_executor: RunExecutor = run_executor or default_placeholder_executor
         self.heartbeat_interval_sec = heartbeat_interval_sec
         self.shutdown_callback = shutdown_callback
