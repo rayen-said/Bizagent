@@ -63,6 +63,7 @@ _TIER2_PATTERNS: tuple[re.Pattern[str], ...] = (
 # Standard mutating Tier 1 tool verb patterns (confirm-once [y/N/edit])
 _TIER1_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(^|_)(send_email|create_draft|reply|forward)(_|$)", re.IGNORECASE),
+    re.compile(r"(^|_)(run_python_sandbox|python_sandbox)(_|$)", re.IGNORECASE),
     re.compile(r"(^|_)(create|update|edit|patch|record|add|post|schedule|sync)(_|$)", re.IGNORECASE),
 )
 

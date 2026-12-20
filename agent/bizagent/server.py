@@ -27,6 +27,7 @@ from bizagent.agent_core import execute_agent_run
 from bizagent.mcp_bus import MCPBus
 from bizagent.memory import SQLiteMemoryStore
 from bizagent.router import BYOKCredentials, test_provider_connection
+from bizagent.sandbox import DockerSandboxRunner
 from bizagent.skills import SkillManager, default_skill_dirs
 from bizagent.schemas import (
     SCHEMA_VERSION,
@@ -353,6 +354,7 @@ class DaemonState:
         workspace_root: Path | None = None,
         test_model: Any | None = None,
         mcp_bus: MCPBus | None = None,
+        sandbox_runner: DockerSandboxRunner | None = None,
     ) -> None:
         self.home_dir = home_dir or Path(
             os.environ.get("BIZAGENT_HOME", str(Path.home() / ".bizagent"))
@@ -375,6 +377,7 @@ class DaemonState:
         self.skill_manager = SkillManager(
             self.store, default_skill_dirs(self.home_dir, self.workspace_root)
         )
+        self.sandbox_runner = sandbox_runner or DockerSandboxRunner()
         self.context_window_override: int | None = None
 
         # Strictly in-memory BYOK credentials (never written to disk or state.db).

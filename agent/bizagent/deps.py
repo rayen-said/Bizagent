@@ -103,3 +103,4 @@ class AgentDeps:
     user_prompt: str = ""
     skill_manager: Any | None = None
     matched_skills: list[Any] = field(default_factory=list)
+    sandbox_runner: Any | None = None

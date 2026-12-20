@@ -31,6 +31,7 @@ from bizagent.router import (
     get_context_window,
     redact_secret,
 )
+from bizagent.sandbox import DockerSandboxRunner
 from bizagent.schemas import (
     ContextCompactedPayload,
     RunCancelledPayload,
@@ -344,6 +345,135 @@ def create_bizagent(
             ],
         }
 
+    @agent.tool
+    async def tool_run_python_sandbox(
+        ctx: RunContext[AgentDeps],
+        code: str,
+        input_files: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Run a dynamic Python data script inside an isolated, network-disabled Docker sandbox (Tier 1)."""
+        tool_call_id = _make_tool_call_id()
+        args_payload = {"code": code, "input_files": list(input_files or [])}
+        summary = "Running Python data script in Docker sandbox"
+
+        decision = await ctx.deps.policy_gate.authorize(
+            "run_python_sandbox",
+            1,
+            args_payload,
+            mcp_server=None,
+            tool_call_id=tool_call_id,
+        )
+        if not decision.allowed:
+            reason = decision.reason or "Sandbox script execution denied by user."
+            await ctx.deps.emit_event(
+                "tool_status",
+                ToolStatusPayload(
+                    tool_call_id=tool_call_id,
+                    tool_name="run_python_sandbox",
+                    source="sandbox",
+                    mcp_server=None,
+                    tier=decision.tier,
+                    status="denied",
+                    summary=summary,
+                    error=reason,
+                ).model_dump(),
+            )
+            return {
+                "executed": False,
+                "status": "denied_by_user",
+                "tool": "run_python_sandbox",
+                "reason": reason,
+            }
+
+        effective_code = str(decision.arguments.get("code", code))
+        effective_files = list(decision.arguments.get("input_files", input_files or []))
+
+        await ctx.deps.emit_event(
+            "tool_status",
+            ToolStatusPayload(
+                tool_call_id=tool_call_id,
+                tool_name="run_python_sandbox",
+                source="sandbox",
+                mcp_server=None,
+                tier=decision.tier,
+                status="running",
+                summary=summary,
+            ).model_dump(),
+        )
+        runner: DockerSandboxRunner = ctx.deps.sandbox_runner or DockerSandboxRunner()
+        try:
+            sbx_res = await runner.run_script(
+                effective_code,
+                workspace_root=ctx.deps.workspace_root,
+                input_files=effective_files,
+            )
+        except Exception as exc:
+            await ctx.deps.emit_event(
+                "tool_status",
+                ToolStatusPayload(
+                    tool_call_id=tool_call_id,
+                    tool_name="run_python_sandbox",
+                    source="sandbox",
+                    mcp_server=None,
+                    tier=decision.tier,
+                    status="failed",
+                    summary=summary,
+                    error=str(exc),
+                ).model_dump(),
+            )
+            AuditLogger(ctx.deps.memory).log_tool_denied(
+                session_id=ctx.deps.session_id,
+                run_id=ctx.deps.run_id,
+                tool_name="run_python_sandbox",
+                tier=decision.tier,
+                reason=str(exc),
+                actor="sandbox",
+            )
+            return {"executed": False, "error": str(exc)}
+
+        status_label = "succeeded" if sbx_res.exit_code == 0 and not sbx_res.timed_out else "failed"
+        await ctx.deps.emit_event(
+            "tool_status",
+            ToolStatusPayload(
+                tool_call_id=tool_call_id,
+                tool_name="run_python_sandbox",
+                source="sandbox",
+                mcp_server=None,
+                tier=decision.tier,
+                status=status_label,
+                summary=f"Docker sandbox exited {sbx_res.exit_code}",
+                duration_ms=sbx_res.duration_ms,
+                error=sbx_res.stderr if status_label == "failed" else None,
+            ).model_dump(),
+        )
+        AuditLogger(ctx.deps.memory).log_tool_execution(
+            session_id=ctx.deps.session_id,
+            run_id=ctx.deps.run_id,
+            tool_name="run_python_sandbox",
+            tier=decision.tier,
+            decision="approved",
+            details={
+                "exit_code": sbx_res.exit_code,
+                "timed_out": sbx_res.timed_out,
+                "duration_ms": sbx_res.duration_ms,
+                "image": sbx_res.image,
+                "input_files": effective_files,
+            },
+        )
+        out_dict = sbx_res.to_tool_dict()
+        if ctx.deps.credentials.provider != "ollama":
+            scrubber = PIIScrubber()
+            scrubbed, counts = scrubber.scrub_data(out_dict)
+            if counts:
+                AuditLogger(ctx.deps.memory).log_pii_redaction(
+                    session_id=ctx.deps.session_id,
+                    run_id=ctx.deps.run_id,
+                    source="sandbox:run_python_sandbox",
+                    counts=counts,
+                )
+            return scrubbed
+        return out_dict
+
     return agent
 
 
@@ -637,6 +767,7 @@ async def execute_agent_run(
         user_prompt=run.request.prompt,
         skill_manager=state.skill_manager,
         matched_skills=matched_skills,
+        sandbox_runner=state.sandbox_runner,
     )
 
     mcp_toolsets = state.mcp_bus.build_toolsets(
