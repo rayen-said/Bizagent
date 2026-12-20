@@ -32,16 +32,16 @@
 **Goal:** Add external MCP business tool integrations protected by a 3-Tier HITL permission engine, PII redaction, spend tracking, and immutable auditing.
 **Acceptance Criteria:** Depends on Milestone 2. No Tier 1 or Tier 2 tool executes without explicit Go TUI approval and an immutable `audit_log` entry (`B2.7`).
 
-1. [ ] **Step 3.1 (B2.1):** Implement 3-Tier Permission Engine: Tier 0 auto-allow, Tier 1 confirm-once, Tier 2 explicit signoff (`agent/bizagent/policy.py`)
-2. [ ] **Step 3.2 (B2.2):** Implement HITL pause/resume workflow emitting `approval_required` SSE events and awaiting Go TUI decisions (`agent/bizagent/server.py`, `agent/bizagent/policy.py`)
-3. [ ] **Step 3.3 (A2.1):** Build Bubble Tea Tier 1 diff/preview modal (`[y/N/edit]`) sending approval responses back to the daemon (`cli/`)
-4. [ ] **Step 3.4 (A2.2):** Build Bubble Tea Tier 2 explicit signoff modal requiring a typed confirmation phrase or PIN (`cli/`)
-5. [ ] **Step 3.5 (A2.3):** Wire Go TUI HITL modals to incoming SSE approval events from the daemon (`cli/`)
-6. [ ] **Step 3.6 (B2.3):** Implement PydanticAI MCP client manager (stdio + Streamable HTTP) and connect 2–3 core business MCP servers (`agent/bizagent/mcp_bus.py`)
-7. [ ] **Step 3.7 (B2.4):** Enforce `policy.py` gate before every mutating tool call, pausing execution until approval is received (`agent/bizagent/policy.py`, `agent/bizagent/mcp_bus.py`)
-8. [ ] **Step 3.8 (B2.5):** Implement append-only `audit_log` writer and PydanticAI `RunUsage` cost tracker with daily/monthly spend caps (`agent/bizagent/audit.py`)
-9. [ ] **Step 3.9 (B2.6):** Implement regex/Presidio PII scrubber to redact sensitive fields before external LLM calls (`agent/bizagent/`)
-10. [ ] **Step 3.10 (B2.7):** Verify Phase 2 acceptance across Tier 1 and Tier 2 tool invocations and `audit_log` persistence (`cli/`, `agent/`)
+1. [x] **Step 3.1 (B2.1):** Implement 3-Tier Permission Engine: Tier 0 auto-allow, Tier 1 confirm-once, Tier 2 explicit signoff (`agent/bizagent/policy.py`)
+2. [x] **Step 3.2 (B2.2):** Implement HITL pause/resume workflow emitting `approval_required` SSE events and awaiting Go TUI decisions (`agent/bizagent/server.py`, `agent/bizagent/policy.py`)
+3. [x] **Step 3.3 (A2.1):** Build Bubble Tea Tier 1 diff/preview modal (`[y/N/edit]`) sending approval responses back to the daemon (`cli/`)
+4. [x] **Step 3.4 (A2.2):** Build Bubble Tea Tier 2 explicit signoff modal requiring a typed confirmation phrase or PIN (`cli/`)
+5. [x] **Step 3.5 (A2.3):** Wire Go TUI HITL modals to incoming SSE approval events from the daemon (`cli/`)
+6. [x] **Step 3.6 (B2.3):** Implement PydanticAI MCP client manager (stdio + Streamable HTTP) and connect 2–3 core business MCP servers (`agent/bizagent/mcp_bus.py`)
+7. [x] **Step 3.7 (B2.4):** Enforce `policy.py` gate before every mutating tool call, pausing execution until approval is received (`agent/bizagent/policy.py`, `agent/bizagent/mcp_bus.py`)
+8. [x] **Step 3.8 (B2.5):** Implement append-only `audit_log` writer and PydanticAI `RunUsage` cost tracker with daily/monthly spend caps (`agent/bizagent/audit.py`)
+9. [x] **Step 3.9 (B2.6):** Implement regex/Presidio PII scrubber to redact sensitive fields before external LLM calls (`agent/bizagent/`)
+10. [x] **Step 3.10 (B2.7):** Verify Phase 2 acceptance across Tier 1 and Tier 2 tool invocations and `audit_log` persistence (`cli/`, `agent/`)
 
 ## Milestone 4: Phase 3 — Memory, Skills & Persistent Daemon Mode
 **Goal:** Decouple daemon lifecycle from TUI sessions, support headless cron execution, and enable dynamic `profile.md`, FTS5 `SKILL.md` playbooks, context compaction, and automatic tier routing.
