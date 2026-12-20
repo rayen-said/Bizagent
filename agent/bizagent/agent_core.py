@@ -19,6 +19,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
 from bizagent.audit import AuditLogger, SpendTracker
+from bizagent.compaction import maybe_compact_history
 from bizagent.deps import AgentDeps
 from bizagent.mcp_bus import build_policy_process_tool_call
 from bizagent.pii import PIIScrubber
@@ -26,10 +27,12 @@ from bizagent.policy import HITLPolicyGate
 from bizagent.profile import load_dynamic_profile
 from bizagent.router import (
     build_pydantic_model,
+    get_context_window,
     redact_secret,
     select_tier,
 )
 from bizagent.schemas import (
+    ContextCompactedPayload,
     RunCancelledPayload,
     RunCompletedPayload,
     RunFailedPayload,
@@ -527,6 +530,44 @@ async def execute_agent_run(
                 run_id=run.run_id,
                 source="user_prompt",
                 counts=prompt_pii_counts,
+            )
+
+    # 3b) Auto-compact message history at 70% context window capacity (B3.3)
+    ctx_window = state.context_window_override or int(
+        os.environ.get("BIZAGENT_CONTEXT_WINDOW_OVERRIDE", "0") or 0
+    )
+    if ctx_window <= 0:
+        ctx_window = get_context_window(creds.provider, model_name)
+
+    if message_history:
+        compaction = maybe_compact_history(
+            message_history,
+            context_window_tokens=ctx_window,
+            extra_prompt=llm_prompt,
+        )
+        if compaction.compacted:
+            message_history = compaction.messages
+            await run.emit(
+                "context_compacted",
+                ContextCompactedPayload(
+                    before_tokens=compaction.before_tokens,
+                    after_tokens=compaction.after_tokens,
+                    context_window_tokens=compaction.context_window_tokens,
+                    trigger_pct=compaction.trigger_pct,
+                ).model_dump(),
+            )
+            audit_logger._write(
+                "context_compacted",
+                session_id=run.session_id,
+                run_id=run.run_id,
+                actor="compactor",
+                details={
+                    "before_tokens": compaction.before_tokens,
+                    "after_tokens": compaction.after_tokens,
+                    "context_window_tokens": compaction.context_window_tokens,
+                    "trigger_pct": compaction.trigger_pct,
+                    "evicted_turns": compaction.evicted_turns,
+                },
             )
 
     matched_skills = state.skill_manager.retrieve_for_prompt(run.request.prompt, limit=2)
