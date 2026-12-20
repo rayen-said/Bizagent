@@ -1,3 +1,4 @@
 package version
 
-const Version = "0.1.0"
+// Version is overridden at release time by GoReleaser via -ldflags -X.
+var Version = "0.1.0"

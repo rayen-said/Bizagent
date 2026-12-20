@@ -1,0 +1,61 @@
+# GoReleaser v2 configuration for bizagent Go CLI & companion Python daemon bundle (P4.3)
+version: 2
+
+project_name: bizagent
+
+before:
+  hooks:
+    - cmd: go mod tidy
+      dir: cli
+
+builds:
+  - id: bizagent-cli
+    dir: cli
+    main: ./cmd/bizagent
+    binary: bizagent
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X github.com/hermes/bizagent/cli/internal/version.Version={{.Version}}
+
+archives:
+  - id: bizagent-release
+    ids:
+      - bizagent-cli
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    files:
+      - README.md
+      - docs/api_contract.md
+      - skills/**/*
+      - scripts/install.sh
+      - scripts/install.ps1
+      - agent/pyproject.toml
+      - agent/uv.lock
+      - agent/Dockerfile.sandbox
+      - agent/bizagent/**/*
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
