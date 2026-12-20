@@ -5,8 +5,7 @@ project_name: bizagent
 
 before:
   hooks:
-    - cmd: go mod tidy
-      dir: cli
+    - go -C cli mod tidy
 
 builds:
   - id: bizagent-cli

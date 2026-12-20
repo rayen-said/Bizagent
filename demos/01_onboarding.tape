@@ -10,14 +10,22 @@ Set Padding 20
 Set Theme "Catppuccin Mocha"
 Set TypingSpeed 45ms
 
+Hide
+Sleep 1s
+Enter
+Type "clear"
+Enter
+Sleep 500ms
+Show
+
 Type "bizagent init --provider openai --api-key sk-demo-keyring-key --daily-cap 5.00 --monthly-cap 50.00 --skip-test"
 Enter
 Sleep 2s
 
 Type "bizagent daemon start"
 Enter
-Sleep 2s
+Sleep 7s
 
 Type "bizagent daemon status"
 Enter
-Sleep 2.5s
+Sleep 3s

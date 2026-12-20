@@ -10,14 +10,22 @@ Set Padding 18
 Set Theme "Catppuccin Mocha"
 Set TypingSpeed 45ms
 
+Hide
+Sleep 1s
+Enter
+Type "clear"
+Enter
+Sleep 500ms
+Show
+
 Type "bizagent tui"
 Enter
-Sleep 2s
+Sleep 3s
 
 # Tier 1 Gmail invoice reminder -> opens [y/N/edit] diff modal
 Type "Draft and send an overdue invoice reminder for INV-1042 using Gmail."
 Enter
-Sleep 3s
+Sleep 3.5s
 Type "e"
 Sleep 1s
 Tab
@@ -25,20 +33,20 @@ Sleep 500ms
 Type " (Urgent)"
 Sleep 500ms
 Ctrl+S
-Sleep 3s
+Sleep 3.5s
 
 # Tier 2 QuickBooks bill payment -> opens explicit confirmation phrase modal
 Type "Pay QuickBooks vendor bill BILL-505 for CloudCo ($450.00)."
 Enter
-Sleep 3s
+Sleep 3.5s
 Type "CONFIRM PAY BILL"
 Enter
-Sleep 3s
+Sleep 3.5s
 
 Ctrl+C
 Sleep 1s
 
 # Headless cron JSON execution
-Type "bizagent run --headless --json \"Extract totals from demos/fixtures/sample_bank_december.csv\""
+Type 'bizagent run --headless --json "Extract totals from demos/fixtures/sample_bank_december.csv"'
 Enter
-Sleep 3s
+Sleep 4s

@@ -66,3 +66,14 @@ vhs demos/01_onboarding.tape
 vhs demos/02_bank_csv_summary.tape
 vhs demos/03_hitl_and_headless.tape
 ```
+
+### Demo Previews
+
+#### 1. Onboarding & Local Daemon Setup
+![Onboarding & Daemon Setup](demos/01_onboarding.gif)
+
+#### 2. Interactive Bubble Tea TUI & Bank CSV Summary
+![Interactive TUI & Bank CSV Summary](demos/02_bank_csv_summary.gif)
+
+#### 3. 3-Tier HITL Approval Gates & Headless JSON Mode
+![3-Tier HITL Gates & Headless JSON Mode](demos/03_hitl_and_headless.gif)

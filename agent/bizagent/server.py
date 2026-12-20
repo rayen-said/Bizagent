@@ -359,7 +359,8 @@ class DaemonState:
         self.home_dir = home_dir or Path(
             os.environ.get("BIZAGENT_HOME", str(Path.home() / ".bizagent"))
         )
-        self.workspace_root = workspace_root or Path.cwd()
+        env_ws = os.environ.get("BIZAGENT_WORKSPACE_ROOT", "").strip()
+        self.workspace_root = workspace_root or (Path(env_ws) if env_ws else Path.cwd())
         self.transport: Literal["unix", "tcp"] = transport
         self.endpoint = endpoint
         self.auth_token = auth_token or secrets.token_hex(32)
@@ -957,6 +958,10 @@ def main(argv: list[str] | None = None) -> None:
         "--home",
         default=os.environ.get("BIZAGENT_HOME", str(Path.home() / ".bizagent")),
     )
+    parser.add_argument(
+        "--workspace",
+        default=os.environ.get("BIZAGENT_WORKSPACE_ROOT", ""),
+    )
     args = parser.parse_args(argv)
 
     home_dir = Path(args.home)
@@ -998,6 +1003,7 @@ def main(argv: list[str] | None = None) -> None:
         transport=transport,
         endpoint=endpoint,
         shutdown_callback=_trigger_shutdown,
+        workspace_root=Path(args.workspace) if args.workspace else None,
     )
     app = create_app(state)
     config = uvicorn.Config(app, **uvicorn_kwargs)

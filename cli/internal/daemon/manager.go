@@ -19,6 +19,7 @@ import (
 type EnsureOptions struct {
 	HomeDir      string
 	AgentDir     string
+	WorkspaceDir string
 	AutoStart    bool
 	Port         int
 	StartTimeout time.Duration
@@ -165,6 +166,15 @@ func EnsureRunning(ctx context.Context, opts EnsureOptions) (*LaunchResult, erro
 	}
 
 	args := []string{"--home", opts.HomeDir}
+	wsDir := strings.TrimSpace(opts.WorkspaceDir)
+	if wsDir == "" {
+		if cwd, cwdErr := os.Getwd(); cwdErr == nil {
+			wsDir = cwd
+		}
+	}
+	if wsDir != "" {
+		args = append(args, "--workspace", wsDir)
+	}
 	if opts.Port > 0 {
 		args = append(args, "--transport", "tcp", "--host", "127.0.0.1", "--port", fmt.Sprintf("%d", opts.Port))
 	}

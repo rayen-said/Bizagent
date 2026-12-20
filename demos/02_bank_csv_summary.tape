@@ -10,9 +10,17 @@ Set Padding 18
 Set Theme "Catppuccin Mocha"
 Set TypingSpeed 45ms
 
+Hide
+Sleep 1s
+Enter
+Type "clear"
+Enter
+Sleep 500ms
+Show
+
 Type "bizagent tui"
 Enter
-Sleep 2s
+Sleep 3s
 
 # Toggle collapsible banner once to showcase compact mode, then restore
 Ctrl+B

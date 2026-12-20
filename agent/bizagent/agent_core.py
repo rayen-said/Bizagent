@@ -524,6 +524,23 @@ def _build_mock_llm_model() -> Model:
             yield "### Bank Statement Summary\n\n"
             yield f"- **Rows Analyzed:** {row_count} rows\n"
             yield f"- **Net Total:** ${net_sum:.2f}\n"
+            grouped = tool_return.get("grouped_totals")
+            if isinstance(grouped, list) and grouped:
+                yield "\n| Vendor | Txns | Net Amount |\n"
+                yield "| --- | ---: | ---: |\n"
+                for row in grouped:
+                    vendor = row.get("vendor") or next(
+                        (v for k, v in row.items() if k not in ("row_count", "total_amount")),
+                        "Unknown",
+                    )
+                    txns = row.get("row_count", 0)
+                    total_val = row.get("total_amount")
+                    if total_val is None:
+                        total_val = next(
+                            (v for k, v in row.items() if k.startswith("total_")),
+                            0.0,
+                        )
+                    yield f"| {vendor} | {txns} | ${float(total_val):,.2f} |\n"
             return
 
         # Extract referenced CSV path or mock trigger from the latest user prompt
@@ -538,6 +555,7 @@ def _build_mock_llm_model() -> Model:
             for part in last_msg.parts:
                 if part.part_kind == "user-prompt":
                     user_text += " " + str(part.content)
+        lower_user = user_text.lower()
         if "SLOW_RECONCILE" in user_text:
             playbooks = re.findall(r"### Playbook:\s*([A-Za-z0-9_\-]+)", system_text)
             yield "Starting reconciliation...\n"
@@ -559,7 +577,23 @@ def _build_mock_llm_model() -> Model:
                 )
             }
             return
-        if "MOCK_PAY_BILL" in user_text:
+        if "gmail" in lower_user and ("send" in lower_user or "invoice" in lower_user):
+            yield {
+                0: DeltaToolCall(
+                    name="gmail_send_email",
+                    json_args=json.dumps(
+                        {
+                            "to": "billing@acme.example",
+                            "subject": "Overdue Invoice Reminder: INV-1042",
+                            "body": "Friendly reminder that invoice INV-1042 is past due. Please remit payment at your earliest convenience.",
+                        }
+                    ),
+                )
+            }
+            return
+        if "MOCK_PAY_BILL" in user_text or (
+            "quickbooks" in lower_user and "pay" in lower_user and "bill" in lower_user
+        ):
             yield {
                 0: DeltaToolCall(
                     name="quickbooks_pay_bill",
@@ -575,10 +609,14 @@ def _build_mock_llm_model() -> Model:
             return
         match = csv_re.search(user_text)
         if match:
+            csv_args: dict[str, Any] = {"file_path": match.group(1)}
+            if "vendor" in lower_user:
+                csv_args["group_by"] = "vendor"
+                csv_args["amount_column"] = "amount"
             yield {
                 0: DeltaToolCall(
                     name="tool_csv_extract",
-                    json_args=json.dumps({"file_path": match.group(1)}),
+                    json_args=json.dumps(csv_args),
                 )
             }
             return
