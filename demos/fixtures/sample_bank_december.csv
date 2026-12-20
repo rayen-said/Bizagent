@@ -1,0 +1,8 @@
+date,vendor,category,amount
+2026-12-01,AWS,Cloud,-120.50
+2026-12-03,Stripe Payout,Revenue,2400.00
+2026-12-05,AWS,Cloud,-80.00
+2026-12-08,Gusto,Payroll,-950.00
+2026-12-12,Northwind Wholesale Beans,COGS,-410.25
+2026-12-15,Square POS Settlement,Revenue,1890.75
+2026-12-18,Google Workspace,SaaS,-36.00
