@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import re
 import time
 import uuid
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic_ai import Agent, RunContext
-from pydantic_ai.messages import ModelMessagesTypeAdapter
+from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, ToolReturnPart
 from pydantic_ai.models import Model
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
 from bizagent.deps import AgentDeps, PolicyGate, load_profile_markdown
 from bizagent.router import (
@@ -261,6 +266,53 @@ def _compose_user_prompt(prompt: str, attachments: list[str]) -> str:
     return f"{prompt}\n\nAttached local files:\n{attached_lines}"
 
 
+def _build_mock_llm_model() -> Model:
+    """Opt-in deterministic FunctionModel used ONLY when BIZAGENT_MOCK_LLM=1 in integration tests."""
+    csv_re = re.compile(r'([^\s"\']+\.csv)', re.IGNORECASE)
+
+    async def _stream_fn(
+        messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str | DeltaToolCalls]:
+        last_msg = messages[-1]
+        tool_return = None
+        if isinstance(last_msg, ModelRequest):
+            for part in last_msg.parts:
+                if isinstance(part, ToolReturnPart):
+                    tool_return = part.content
+
+        if tool_return is not None and isinstance(tool_return, dict):
+            row_count = tool_return.get("row_count", 0)
+            numeric = tool_return.get("numeric_summary") or {}
+            amount_stats = numeric.get("amount") or (
+                next(iter(numeric.values())) if numeric else {}
+            )
+            net_sum = amount_stats.get("sum", 0.0)
+            yield "### Bank Statement Summary\n\n"
+            yield f"- **Rows Analyzed:** {row_count} rows\n"
+            yield f"- **Net Total:** ${net_sum:.2f}\n"
+            return
+
+        # Extract referenced CSV path from the latest user prompt
+        user_text = ""
+        if isinstance(last_msg, ModelRequest):
+            for part in last_msg.parts:
+                if part.part_kind == "user-prompt":
+                    user_text += " " + str(part.content)
+        match = csv_re.search(user_text)
+        if match:
+            yield {
+                0: DeltaToolCall(
+                    name="tool_csv_extract",
+                    json_args=json.dumps({"file_path": match.group(1)}),
+                )
+            }
+            return
+
+        yield "Mock response completed."
+
+    return FunctionModel(stream_function=_stream_fn)
+
+
 async def execute_agent_run(
     state: DaemonState,
     run: RunRecord,
@@ -342,6 +394,8 @@ async def execute_agent_run(
     # 2) Resolve model & tier
     tier = select_tier(run.request.tier_preference, run.request.prompt)
     override = model_override if model_override is not None else state.test_model
+    if override is None and os.environ.get("BIZAGENT_MOCK_LLM") == "1":
+        override = _build_mock_llm_model()
     if override is not None:
         llm_model = override
         model_name = creds.model_for_tier(tier)
@@ -403,7 +457,7 @@ async def execute_agent_run(
                     )
 
             final_text = "".join(chunks)
-            usage_obj = result.usage() if callable(result.usage) else result.usage
+            usage_obj = result.usage
             input_tokens = int(getattr(usage_obj, "input_tokens", 0) or 0)
             output_tokens = int(getattr(usage_obj, "output_tokens", 0) or 0)
             cached_tokens = int(getattr(usage_obj, "cache_read_tokens", 0) or 0)

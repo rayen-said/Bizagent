@@ -2,8 +2,18 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"strings"
+	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
+
+	"github.com/hermes/bizagent/cli/internal/config"
+	"github.com/hermes/bizagent/cli/internal/daemon"
+	"github.com/hermes/bizagent/cli/internal/tui"
 )
 
 func newTUICmd(rootOpts *RootOptions) *cobra.Command {
@@ -13,9 +23,67 @@ func newTUICmd(rootOpts *RootOptions) *cobra.Command {
 		Use:   "tui",
 		Short: "Launch the interactive Bubble Tea terminal interface",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_ = rootOpts
-			_ = sessionID
-			return fmt.Errorf("TUI daemon wiring will be completed in A1.7")
+			homeDir, err := config.HomeDir(rootOpts.HomeDir)
+			if err != nil {
+				return err
+			}
+			cfg, err := config.Load(homeDir)
+			if err != nil {
+				return fmt.Errorf("load configuration (run `bizagent init` first): %w", err)
+			}
+
+			launched, err := daemon.EnsureRunning(cmd.Context(), daemon.EnsureOptions{
+				HomeDir:      homeDir,
+				AutoStart:    true,
+				StartTimeout: 12 * time.Second,
+			})
+			if err != nil {
+				return err
+			}
+			c := launched.Client
+
+			secrets := config.NewOSKeyringStore()
+			if err := daemon.SyncCredentials(cmd.Context(), c, cfg, secrets); err != nil {
+				return err
+			}
+
+			sid := strings.TrimSpace(sessionID)
+			if sid == "" {
+				ses, err := c.CreateSession(cmd.Context(), "Interactive Session")
+				if err != nil {
+					return err
+				}
+				sid = ses.SessionID
+			}
+
+			var initDaily, initMonthly float64
+			if health, err := c.Health(cmd.Context()); err == nil {
+				initDaily = health.Spend.DailySpendUSD
+				initMonthly = health.Spend.MonthlySpendUSD
+			}
+
+			darkBg := true
+			if isatty.IsTerminal(os.Stdout.Fd()) {
+				darkBg = lipgloss.HasDarkBackground()
+			}
+
+			model := tui.NewModel(tui.ModelOptions{
+				Client:              c,
+				SessionID:           sid,
+				Provider:            cfg.Provider,
+				FastModel:           cfg.TierFastModel,
+				ReasoningModel:      cfg.TierReasoningModel,
+				DailyCapUSD:         cfg.DailyCapUSD,
+				MonthlyCapUSD:       cfg.MonthlyCapUSD,
+				InitialDailySpend:   initDaily,
+				InitialMonthlySpend: initMonthly,
+				NoIcons:             rootOpts.NoIcons,
+				DarkBackground:      darkBg,
+			})
+
+			p := tea.NewProgram(model, tea.WithAltScreen())
+			_, err = p.Run()
+			return err
 		},
 	}
 
