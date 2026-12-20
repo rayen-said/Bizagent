@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import uuid
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from bizagent.schemas import ApprovalPreview, Tier2Challenge
+from bizagent.deps import PolicyDecision, PolicyGate
+from bizagent.schemas import (
+    ApprovalPreview,
+    ApprovalRequiredPayload,
+    Tier2Challenge,
+    ToolStatusPayload,
+)
+
+if TYPE_CHECKING:
+    from bizagent.server import DaemonState, RunRecord
 
 PermissionTier = Literal[0, 1, 2]
 
@@ -248,4 +260,197 @@ class PolicyEngine:
             risk_reason=reason,
             preview=preview,
             tier2_challenge=challenge,
+        )
+
+
+DEFAULT_APPROVAL_TIMEOUT_SEC = 900.0
+
+
+class HITLPolicyGate(PolicyGate):
+    """PolicyGate enforcing 3-Tier HITL pause/resume via SSE approval_required and state.db."""
+
+    def __init__(
+        self,
+        *,
+        state: DaemonState,
+        run: RunRecord,
+        engine: PolicyEngine | None = None,
+        headless: bool = False,
+        approval_timeout_sec: float = DEFAULT_APPROVAL_TIMEOUT_SEC,
+    ) -> None:
+        super().__init__(headless=headless)
+        self.state = state
+        self.run = run
+        self.engine = engine or PolicyEngine.from_home(
+            state.home_dir, pin_configured=bool(state.tier2_pin)
+        )
+        self.approval_timeout_sec = approval_timeout_sec
+
+    async def authorize(
+        self,
+        tool_name: str,
+        tier: Literal[0, 1, 2] | None,
+        arguments: dict[str, Any],
+        *,
+        mcp_server: str | None = None,
+        tool_call_id: str | None = None,
+    ) -> PolicyDecision:
+        cls = self.engine.classify(
+            tool_name,
+            arguments,
+            mcp_server=mcp_server,
+            tier_hint=tier,
+        )
+        source: Literal["local", "mcp"] = "mcp" if mcp_server else "local"
+        tc_id = tool_call_id or f"tc_{uuid.uuid4().hex[:16]}"
+
+        if cls.tier == 0:
+            return PolicyDecision(allowed=True, tier=0, arguments=dict(arguments))
+
+        if self.headless:
+            reason = f"Tool '{tool_name}' (Tier {cls.tier}) is blocked in headless mode."
+            audit_id = self.state.store.append_audit_log(
+                "tool_denied",
+                session_id=self.run.session_id,
+                run_id=self.run.run_id,
+                tool_name=tool_name,
+                tier=cls.tier,
+                decision="denied",
+                actor="policy_headless",
+                details={"reason": reason, "mcp_server": mcp_server},
+            )
+            return PolicyDecision(
+                allowed=False,
+                tier=cls.tier,
+                arguments=dict(arguments),
+                reason=reason,
+                audit_log_id=audit_id,
+            )
+
+        approval_id = f"apr_{uuid.uuid4().hex[:20]}"
+        expires_at = (
+            datetime.now(timezone.utc) + timedelta(seconds=self.approval_timeout_sec)
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        stored_challenge: dict[str, Any] | None = None
+        if cls.tier2_challenge is not None:
+            stored_challenge = cls.tier2_challenge.model_dump()
+            if cls.tier2_challenge.mode == "pin" and self.state.tier2_pin:
+                stored_challenge["expected_pin"] = self.state.tier2_pin
+
+        self.state.store.create_approval(
+            {
+                "approval_id": approval_id,
+                "run_id": self.run.run_id,
+                "session_id": self.run.session_id,
+                "tool_call_id": tc_id,
+                "tool_name": tool_name,
+                "mcp_server": mcp_server,
+                "tier": cls.tier,
+                "arguments": dict(arguments),
+                "preview": cls.preview.model_dump(),
+                "challenge": stored_challenge,
+                "status": "pending",
+                "expires_at": expires_at,
+            }
+        )
+        self.state.store.append_audit_log(
+            "hitl_requested",
+            session_id=self.run.session_id,
+            run_id=self.run.run_id,
+            approval_id=approval_id,
+            tool_name=tool_name,
+            tier=cls.tier,
+            decision="pending",
+            actor="policy",
+            details={"risk_reason": cls.risk_reason, "mcp_server": mcp_server},
+        )
+
+        loop = asyncio.get_running_loop()
+        waiter: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self.state.approval_waiters[approval_id] = waiter
+
+        await self.run.emit(
+            "tool_status",
+            ToolStatusPayload(
+                tool_call_id=tc_id,
+                tool_name=tool_name,
+                source=source,
+                mcp_server=mcp_server,
+                tier=cls.tier,
+                status="awaiting_approval",
+                summary=f"Awaiting Tier {cls.tier} approval for {cls.title}",
+            ).model_dump(),
+        )
+        await self.run.emit(
+            "approval_required",
+            ApprovalRequiredPayload(
+                approval_id=approval_id,
+                tool_call_id=tc_id,
+                tool_name=tool_name,
+                mcp_server=mcp_server,
+                tier=cls.tier,
+                title=cls.title,
+                risk_reason=cls.risk_reason,
+                arguments=dict(arguments),
+                preview=cls.preview,
+                tier2_challenge=cls.tier2_challenge,
+                estimated_cost_usd=cls.estimated_cost_usd,
+                expires_at=expires_at,
+            ).model_dump(),
+        )
+
+        try:
+            resolution = await asyncio.wait_for(waiter, timeout=self.approval_timeout_sec)
+        except asyncio.TimeoutError:
+            self.state.approval_waiters.pop(approval_id, None)
+            self.state.store.resolve_approval(approval_id, "expired", reason="Timed out")
+            audit_id = self.state.store.append_audit_log(
+                "hitl_expired",
+                session_id=self.run.session_id,
+                run_id=self.run.run_id,
+                approval_id=approval_id,
+                tool_name=tool_name,
+                tier=cls.tier,
+                decision="expired",
+                actor="policy",
+                details={"reason": "Approval request timed out"},
+            )
+            return PolicyDecision(
+                allowed=False,
+                tier=cls.tier,
+                arguments=dict(arguments),
+                reason="Approval request timed out.",
+                audit_log_id=audit_id,
+            )
+        except asyncio.CancelledError:
+            self.state.approval_waiters.pop(approval_id, None)
+            self.state.store.resolve_approval(approval_id, "denied", reason="Run cancelled")
+            raise
+
+        status = resolution.get("status", "denied")
+        audit_id = resolution.get("audit_log_id")
+        if status == "approved":
+            return PolicyDecision(
+                allowed=True,
+                tier=cls.tier,
+                arguments=dict(arguments),
+                audit_log_id=audit_id,
+            )
+        if status == "edited":
+            merged = dict(arguments)
+            edited = resolution.get("edited_arguments") or {}
+            merged.update(edited)
+            return PolicyDecision(
+                allowed=True,
+                tier=cls.tier,
+                arguments=merged,
+                audit_log_id=audit_id,
+            )
+        return PolicyDecision(
+            allowed=False,
+            tier=cls.tier,
+            arguments=dict(arguments),
+            reason=resolution.get("reason") or "Denied by user",
+            audit_log_id=audit_id,
         )

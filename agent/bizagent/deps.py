@@ -54,28 +54,32 @@ class PolicyGate:
     async def authorize(
         self,
         tool_name: str,
-        tier: Literal[0, 1, 2],
+        tier: Literal[0, 1, 2] | None,
         arguments: dict[str, Any],
+        *,
+        mcp_server: str | None = None,
+        tool_call_id: str | None = None,
     ) -> PolicyDecision:
-        if tier == 0:
+        resolved_tier: Literal[0, 1, 2] = 0 if tier == 0 else (tier if tier is not None else 1)
+        if resolved_tier == 0:
             return PolicyDecision(allowed=True, tier=0, arguments=dict(arguments))
 
         if self.headless:
             return PolicyDecision(
                 allowed=False,
-                tier=tier,
+                tier=resolved_tier,
                 arguments=dict(arguments),
-                reason=f"Tool '{tool_name}' (Tier {tier}) is blocked in headless mode.",
+                reason=f"Tool '{tool_name}' (Tier {resolved_tier}) is blocked in headless mode.",
             )
 
         if self._approval_requester is not None:
-            return await self._approval_requester(tool_name, tier, dict(arguments))
+            return await self._approval_requester(tool_name, resolved_tier, dict(arguments))
 
         return PolicyDecision(
             allowed=False,
-            tier=tier,
+            tier=resolved_tier,
             arguments=dict(arguments),
-            reason=f"Tool '{tool_name}' (Tier {tier}) requires HITL approval.",
+            reason=f"Tool '{tool_name}' (Tier {resolved_tier}) requires HITL approval.",
         )
 
 
