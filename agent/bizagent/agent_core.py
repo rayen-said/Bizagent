@@ -27,9 +27,9 @@ from bizagent.policy import HITLPolicyGate
 from bizagent.profile import load_dynamic_profile
 from bizagent.router import (
     build_pydantic_model,
+    classify_task_tier,
     get_context_window,
     redact_secret,
-    select_tier,
 )
 from bizagent.schemas import (
     ContextCompactedPayload,
@@ -484,8 +484,13 @@ async def execute_agent_run(
         )
         return
 
-    # 2) Resolve model & tier
-    tier = select_tier(run.request.tier_preference, run.request.prompt)
+    # 2) Resolve model & tier automatically (B3.4)
+    routing = classify_task_tier(
+        run.request.tier_preference,
+        run.request.prompt,
+        run.request.attachments,
+    )
+    tier = routing.tier
     override = model_override if model_override is not None else state.test_model
     if override is None and os.environ.get("BIZAGENT_MOCK_LLM") == "1":
         override = _build_mock_llm_model()
@@ -494,6 +499,20 @@ async def execute_agent_run(
         model_name = creds.model_for_tier(tier)
     else:
         llm_model, model_name = build_pydantic_model(creds, tier=tier)
+
+    audit_logger._write(
+        "model_routed",
+        session_id=run.session_id,
+        run_id=run.run_id,
+        actor="router",
+        details={
+            "provider": creds.provider,
+            "model": model_name,
+            "tier": tier,
+            "task_category": routing.task_category,
+            "reason": routing.reason,
+        },
+    )
 
     await run.emit(
         "run_started",

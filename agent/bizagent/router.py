@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, Field, SecretStr, model_validator
@@ -79,13 +81,22 @@ CONTEXT_WINDOWS: dict[str, int] = {
 }
 
 _FAST_HINTS = re.compile(
-    r"\b(extract|parse|summarize|summary|csv|pdf|list|count|format|table|convert|total|lookup)\b",
+    r"\b(extract\w*|parse\w*|summariz\w*|summary|csv|pdf|list|count|format|table|convert|total|lookup|categoriz\w*|receipt\w*)\b",
     re.IGNORECASE,
 )
 _REASONING_HINTS = re.compile(
-    r"\b(reconcil\w*|discrepanc\w*|anomal\w*|audit|forecast|strateg\w*|root cause|plan|compare multi|tax|compliance|fraud|investigat\w*)\b",
+    r"\b(reconcil\w*|discrepanc\w*|anomal\w*|audit\w*|forecast\w*|strateg\w*|root cause|plan|compare multi|cross[- ]check|tax\b|compliance|fraud|investigat\w*|variance)\b",
     re.IGNORECASE,
 )
+
+
+@dataclass
+class RoutingDecision:
+    """Automatic or explicit BYOK model tier routing result."""
+
+    tier: ModelTier
+    task_category: Literal["explicit", "extraction", "reasoning", "general"]
+    reason: str
 
 
 def normalize_ollama_base_url(base_url: str | None) -> str:
@@ -143,20 +154,58 @@ class BYOKCredentials(BaseModel):
         return self.tier_fast_model or DEFAULT_MODELS[self.provider]["tier_fast"]
 
 
-def select_tier(tier_preference: TierPreference, prompt: str = "") -> ModelTier:
-    """Resolve model tier from explicit preference or prompt complexity heuristics."""
+def classify_task_tier(
+    tier_preference: TierPreference,
+    prompt: str = "",
+    attachments: Sequence[str] | None = None,
+) -> RoutingDecision:
+    """Classify a prompt + attachments into tier_fast or tier_reasoning with an audit reason."""
     if tier_preference in ("tier_fast", "tier_reasoning"):
-        return tier_preference
+        return RoutingDecision(
+            tier=tier_preference,
+            task_category="explicit",
+            reason=f"Explicit user tier preference ({tier_preference})",
+        )
 
-    # Auto routing: prioritize complex reasoning/reconciliation signals,
-    # while keeping extraction/summarization and general lightweight tasks on tier_fast.
+    attached = list(attachments or [])
     if _REASONING_HINTS.search(prompt):
-        return "tier_reasoning"
-    if _FAST_HINTS.search(prompt):
-        return "tier_fast"
+        return RoutingDecision(
+            tier="tier_reasoning",
+            task_category="reasoning",
+            reason="Complex reconciliation, audit, anomaly, or planning signals detected",
+        )
+    if len(attached) >= 2:
+        return RoutingDecision(
+            tier="tier_reasoning",
+            task_category="reasoning",
+            reason=f"Multi-file cross-analysis ({len(attached)} attachments)",
+        )
+    if _FAST_HINTS.search(prompt) or len(attached) == 1:
+        return RoutingDecision(
+            tier="tier_fast",
+            task_category="extraction",
+            reason="Extraction, parsing, or single-document summarization routed to tier_fast",
+        )
     if len(prompt) > 1500:
-        return "tier_reasoning"
-    return "tier_fast"
+        return RoutingDecision(
+            tier="tier_reasoning",
+            task_category="reasoning",
+            reason="Long complex prompt (>1500 chars)",
+        )
+    return RoutingDecision(
+        tier="tier_fast",
+        task_category="general",
+        reason="Default cost-efficient tier_fast routing",
+    )
+
+
+def select_tier(
+    tier_preference: TierPreference,
+    prompt: str = "",
+    attachments: Sequence[str] | None = None,
+) -> ModelTier:
+    """Resolve model tier from explicit preference or automatic task classification."""
+    return classify_task_tier(tier_preference, prompt, attachments).tier
 
 
 def build_pydantic_model(
