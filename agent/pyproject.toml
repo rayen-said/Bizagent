@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bizagent-daemon"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local Python PydanticAI daemon for bizagent small-business operations CLI agent"
 requires-python = ">=3.12"
 dependencies = [
