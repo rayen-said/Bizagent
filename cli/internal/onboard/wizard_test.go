@@ -152,3 +152,59 @@ func TestOnboardValidationRejectsEmptyCloudKeyAndAllowsOllama(t *testing.T) {
 		t.Fatalf("expected default ollama base URL, got %q", res.Config.BaseURL)
 	}
 }
+
+func TestOnboardSupportsUniversalProvidersAndLocalCustomWithoutKey(t *testing.T) {
+	home := t.TempDir()
+	secrets := config.NewMemorySecretStore()
+
+	// 1) Configure non-hardcoded Groq provider
+	resGroq, err := RunNonInteractive(context.Background(), Options{
+		HomeDir:        home,
+		Provider:       "groq",
+		APIKey:         "gsk_unit_test_key",
+		FastModel:      "llama-3.1-8b-instant",
+		ReasoningModel: "llama-3.3-70b-versatile",
+		SkipTest:       true,
+		Secrets:        secrets,
+		Out:            &bytes.Buffer{},
+	})
+	if err != nil {
+		t.Fatalf("RunNonInteractive groq failed: %v", err)
+	}
+	if resGroq.Config.ActiveProvider != "groq" || resGroq.Config.Adapter != "openai_compatible" {
+		t.Fatalf("unexpected groq config: %+v", resGroq.Config)
+	}
+	if resGroq.Config.BaseURL != "https://api.groq.com/openai/v1" {
+		t.Fatalf("expected enriched groq base_url, got %q", resGroq.Config.BaseURL)
+	}
+
+	// 2) Add a custom localhost OpenAI-compatible provider without API key -> preserves groq in providers map
+	resLocal, err := RunNonInteractive(context.Background(), Options{
+		HomeDir:        home,
+		Provider:       "lmstudio",
+		BaseURL:        "http://127.0.0.1:1234/v1",
+		FastModel:      "qwen2.5-coder",
+		ReasoningModel: "qwen2.5-coder",
+		SkipTest:       true,
+		Secrets:        secrets,
+		Out:            &bytes.Buffer{},
+	})
+	if err != nil {
+		t.Fatalf("RunNonInteractive local lmstudio failed: %v", err)
+	}
+	if len(resLocal.Config.Providers) != 2 {
+		t.Fatalf("expected both groq and lmstudio preserved in config.json, got %+v", resLocal.Config.Providers)
+	}
+	if _, ok := resLocal.Config.Providers["groq"]; !ok {
+		t.Fatal("expected groq entry preserved after adding lmstudio")
+	}
+
+	// Verify model selector form builds for both live list and manual fallback
+	st := &FormState{Provider: "groq", FastModel: "llama-3.1-8b-instant", ReasoningModel: "llama-3.3-70b-versatile"}
+	if f := BuildModelSelectForm(st, []string{"llama-3.1-8b-instant", "llama-3.3-70b-versatile"}, "Live"); f == nil {
+		t.Fatal("expected non-nil live model select form")
+	}
+	if f := BuildModelSelectForm(st, nil, "Manual"); f == nil {
+		t.Fatal("expected non-nil manual model input form")
+	}
+}

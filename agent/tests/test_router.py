@@ -7,12 +7,15 @@ from pydantic import SecretStr, ValidationError
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 
 from bizagent.router import (
     BYOKCredentials,
+    build_model,
     build_pydantic_model,
     estimate_cost_usd,
     get_context_window,
+    is_local_provider,
     normalize_ollama_base_url,
     redact_secret,
     select_tier,
@@ -93,5 +96,75 @@ def test_cost_and_context_estimation() -> None:
 
     assert get_context_window("openai", "gpt-4o-mini") == 128_000
     assert get_context_window("gemini", "gemini-2.5-flash") == 1_000_000
+    assert get_context_window("openrouter", "google/gemini-2.5-flash") == 1_000_000
     assert get_context_window("ollama", "llama3.2") == 32_768
     assert redact_secret("Error with sk-12345 failed", "sk-12345") == "Error with [REDACTED] failed"
+
+
+def test_universal_build_model_supports_arbitrary_openai_compatible_and_native_adapters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for env_key in (
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GROQ_API_KEY",
+        "OPENROUTER_API_KEY",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
+
+    # Native Anthropic
+    anth = build_model("anthropic", "anthropic", "claude-3-7-sonnet-latest", "sk-ant-123")
+    assert isinstance(anth, AnthropicModel)
+
+    # Native Google (handles default base_url cleanly)
+    goog = build_model(
+        "google",
+        "google",
+        "gemini-2.5-flash",
+        "AIza-123",
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+    )
+    assert isinstance(goog, GoogleModel)
+
+    # Universal OpenAICompatibleProvider for Groq, OpenRouter, and Custom local endpoint
+    groq = build_model(
+        "groq",
+        "openai_compatible",
+        "llama-3.3-70b-versatile",
+        "gsk_test_key",
+        base_url="https://api.groq.com/openai/v1",
+    )
+    assert isinstance(groq, OpenAIChatModel)
+    assert isinstance(groq._provider, OpenAICompatibleProvider)
+    assert groq._provider.name == "groq"
+    assert groq._provider.base_url.rstrip("/") == "https://api.groq.com/openai/v1"
+
+    openrouter = build_model(
+        "openrouter",
+        "openai_compatible",
+        "anthropic/claude-3.7-sonnet",
+        "sk-or-test-key",
+        base_url="https://openrouter.ai/api/v1",
+    )
+    assert isinstance(openrouter, OpenAIChatModel)
+    assert isinstance(openrouter._provider, OpenAICompatibleProvider)
+    assert openrouter._provider.name == "openrouter"
+    assert openrouter._provider.base_url.rstrip("/") == "https://openrouter.ai/api/v1"
+
+    # Localhost custom endpoint requires no API key and incurs zero cloud cost
+    local_creds = BYOKCredentials(
+        provider="custom",
+        adapter="openai_compatible",
+        api_key=None,
+        base_url="http://127.0.0.1:1234/v1",
+        tier_fast_model="qwen2.5-coder",
+        tier_reasoning_model="qwen2.5-coder",
+    )
+    assert is_local_provider(local_creds.provider, local_creds.base_url) is True
+    assert estimate_cost_usd("custom", "qwen2.5-coder", 10_000, 2_000, base_url="http://127.0.0.1:1234/v1") == 0.0
+    local_model, local_name = build_pydantic_model(local_creds, tier="tier_fast")
+    assert isinstance(local_model, OpenAIChatModel)
+    assert isinstance(local_model._provider, OpenAICompatibleProvider)
+    assert local_name == "qwen2.5-coder"

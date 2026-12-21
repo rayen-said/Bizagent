@@ -29,6 +29,7 @@ from bizagent.router import (
     build_pydantic_model,
     classify_task_tier,
     get_context_window,
+    is_local_provider,
     redact_secret,
 )
 from bizagent.sandbox import DockerSandboxRunner
@@ -205,7 +206,7 @@ def create_bizagent(
             actor="agent",
             details={"arguments": arguments, "duration_ms": duration_ms},
         )
-        if ctx.deps.credentials.provider != "ollama":
+        if not is_local_provider(ctx.deps.credentials.provider, ctx.deps.credentials.base_url):
             scrubber = PIIScrubber()
             scrubbed_result, counts = scrubber.scrub_data(result)
             if counts:
@@ -461,7 +462,7 @@ def create_bizagent(
             },
         )
         out_dict = sbx_res.to_tool_dict()
-        if ctx.deps.credentials.provider != "ollama":
+        if not is_local_provider(ctx.deps.credentials.provider, ctx.deps.credentials.base_url):
             scrubber = PIIScrubber()
             scrubbed, counts = scrubber.scrub_data(out_dict)
             if counts:
@@ -733,7 +734,7 @@ async def execute_agent_run(
     )
 
     llm_prompt = composed_prompt
-    if creds.provider != "ollama":
+    if not is_local_provider(creds.provider, creds.base_url):
         scrubber = PIIScrubber()
         llm_prompt, prompt_pii_counts = scrubber.scrub_text(composed_prompt)
         if prompt_pii_counts:

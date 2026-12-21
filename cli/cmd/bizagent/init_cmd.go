@@ -12,6 +12,7 @@ import (
 func newInitCmd(rootOpts *RootOptions) *cobra.Command {
 	var (
 		provider       string
+		adapter        string
 		apiKey         string
 		baseURL        string
 		fastModel      string
@@ -32,6 +33,7 @@ func newInitCmd(rootOpts *RootOptions) *cobra.Command {
 			opts := onboard.Options{
 				HomeDir:         homeDir,
 				Provider:        provider,
+				Adapter:         adapter,
 				APIKey:          apiKey,
 				BaseURL:         baseURL,
 				FastModel:       fastModel,
@@ -51,7 +53,8 @@ func newInitCmd(rootOpts *RootOptions) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&provider, "provider", "", "BYOK provider (openai, anthropic, gemini, ollama)")
+	cmd.Flags().StringVar(&provider, "provider", "", "BYOK provider ID (e.g. openai, anthropic, google, openrouter, groq, deepseek, ollama, custom)")
+	cmd.Flags().StringVar(&adapter, "adapter", "", "Optional runtime adapter override (openai_compatible, anthropic, google)")
 	cmd.Flags().StringVar(&apiKey, "api-key", "", "BYOK API key (stored in OS keyring, never in config.json)")
 	cmd.Flags().StringVar(&baseURL, "base-url", "", "Optional provider base URL (e.g. Ollama http://127.0.0.1:11434/v1)")
 	cmd.Flags().StringVar(&fastModel, "fast-model", "", "Override tier_fast model name")

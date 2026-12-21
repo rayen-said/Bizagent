@@ -1,4 +1,4 @@
-"""BYOK multi-provider factory, tier routing, and token cost estimation."""
+"""Universal BYOK multi-provider factory, tier routing, and token cost estimation."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, SecretStr, model_validator
 from pydantic_ai import Agent
@@ -17,15 +18,37 @@ from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.google import GoogleProvider
-from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 
-ProviderName = Literal["openai", "anthropic", "gemini", "ollama"]
+ProviderName = str
+AdapterType = Literal["openai_compatible", "anthropic", "google"]
 ModelTier = Literal["tier_fast", "tier_reasoning"]
 TierPreference = Literal["auto", "tier_fast", "tier_reasoning"]
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 
-DEFAULT_MODELS: dict[ProviderName, dict[ModelTier, str]] = {
+DEFAULT_BASE_URLS: dict[str, str] = {
+    "openai": DEFAULT_OPENAI_BASE_URL,
+    "anthropic": "https://api.anthropic.com",
+    "google": "https://generativelanguage.googleapis.com",
+    "gemini": "https://generativelanguage.googleapis.com",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "groq": "https://api.groq.com/openai/v1",
+    "deepseek": "https://api.deepseek.com/v1",
+    "mistral": "https://api.mistral.ai/v1",
+    "together": "https://api.together.xyz/v1",
+    "togetherai": "https://api.together.xyz/v1",
+    "nvidia": "https://integrate.api.nvidia.com/v1",
+    "xai": "https://api.x.ai/v1",
+    "cerebras": "https://api.cerebras.ai/v1",
+    "fireworks": "https://api.fireworks.ai/inference/v1",
+    "perplexity": "https://api.perplexity.ai",
+    "deepinfra": "https://api.deepinfra.com/v1/openai",
+    "ollama": DEFAULT_OLLAMA_BASE_URL,
+}
+
+DEFAULT_MODELS: dict[str, dict[ModelTier, str]] = {
     "openai": {
         "tier_fast": "gpt-4o-mini",
         "tier_reasoning": "gpt-4o",
@@ -38,9 +61,45 @@ DEFAULT_MODELS: dict[ProviderName, dict[ModelTier, str]] = {
         "tier_fast": "gemini-2.5-flash",
         "tier_reasoning": "gemini-2.5-pro",
     },
+    "google": {
+        "tier_fast": "gemini-2.5-flash",
+        "tier_reasoning": "gemini-2.5-pro",
+    },
     "ollama": {
         "tier_fast": "llama3.2",
         "tier_reasoning": "qwen2.5",
+    },
+    "openrouter": {
+        "tier_fast": "google/gemini-2.5-flash",
+        "tier_reasoning": "anthropic/claude-sonnet-4-0",
+    },
+    "groq": {
+        "tier_fast": "llama-3.1-8b-instant",
+        "tier_reasoning": "llama-3.3-70b-versatile",
+    },
+    "deepseek": {
+        "tier_fast": "deepseek-chat",
+        "tier_reasoning": "deepseek-reasoner",
+    },
+    "mistral": {
+        "tier_fast": "mistral-small-latest",
+        "tier_reasoning": "mistral-large-latest",
+    },
+    "together": {
+        "tier_fast": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        "tier_reasoning": "deepseek-ai/DeepSeek-R1",
+    },
+    "togetherai": {
+        "tier_fast": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        "tier_reasoning": "deepseek-ai/DeepSeek-R1",
+    },
+    "nvidia": {
+        "tier_fast": "meta/llama-3.1-8b-instruct",
+        "tier_reasoning": "meta/llama-3.3-70b-instruct",
+    },
+    "xai": {
+        "tier_fast": "grok-3-mini",
+        "tier_reasoning": "grok-3",
     },
 }
 
@@ -54,10 +113,16 @@ MODEL_PRICING_PER_1M: dict[str, tuple[float, float, float]] = {
     "claude-3-5-haiku-latest": (0.80, 4.00, 0.08),
     "claude-3-5-haiku": (0.80, 4.00, 0.08),
     "claude-3-7-sonnet-latest": (3.00, 15.00, 0.30),
+    "claude-3.7-sonnet": (3.00, 15.00, 0.30),
     "claude-sonnet-4-0": (3.00, 15.00, 0.30),
+    "claude-sonnet-4": (3.00, 15.00, 0.30),
     "gemini-2.5-flash": (0.15, 0.60, 0.0375),
     "gemini-2.0-flash": (0.10, 0.40, 0.025),
     "gemini-2.5-pro": (1.25, 10.00, 0.3125),
+    "deepseek-chat": (0.27, 1.10, 0.07),
+    "deepseek-reasoner": (0.55, 2.19, 0.14),
+    "llama-3.1-8b-instant": (0.05, 0.08, 0.05),
+    "llama-3.3-70b-versatile": (0.59, 0.79, 0.59),
 }
 
 FALLBACK_PRICING_PER_1M: dict[ModelTier, tuple[float, float, float]] = {
@@ -74,11 +139,19 @@ CONTEXT_WINDOWS: dict[str, int] = {
     "claude-3-5-haiku-latest": 200_000,
     "claude-3-5-haiku": 200_000,
     "claude-3-7-sonnet-latest": 200_000,
+    "claude-3.7-sonnet": 200_000,
     "claude-sonnet-4-0": 200_000,
+    "claude-sonnet-4": 200_000,
     "gemini-2.5-flash": 1_000_000,
     "gemini-2.0-flash": 1_000_000,
     "gemini-2.5-pro": 1_000_000,
+    "deepseek-chat": 64_000,
+    "deepseek-reasoner": 64_000,
+    "llama-3.1-8b-instant": 131_072,
+    "llama-3.3-70b-versatile": 131_072,
 }
+
+_LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
 
 _FAST_HINTS = re.compile(
     r"\b(extract\w*|parse\w*|summariz\w*|summary|csv|pdf|list|count|format|table|convert|total|lookup|categoriz\w*|receipt\w*)\b",
@@ -99,6 +172,29 @@ class RoutingDecision:
     reason: str
 
 
+def infer_adapter(provider_id: str, adapter: str | None = None) -> AdapterType:
+    """Resolve runtime adapter ('anthropic', 'google', or universal 'openai_compatible')."""
+    norm_adapter = (adapter or "").strip().lower()
+    norm_id = provider_id.strip().lower()
+    if norm_adapter == "anthropic" or norm_id == "anthropic":
+        return "anthropic"
+    if norm_adapter in ("google", "gemini") or norm_id in ("google", "gemini"):
+        return "google"
+    return "openai_compatible"
+
+
+def is_local_provider(provider_id: str, base_url: str | None = None) -> bool:
+    """Return True for Ollama or any OpenAI-compatible server bound to localhost/127.0.0.1."""
+    if provider_id.strip().lower() == "ollama":
+        return True
+    if base_url and base_url.strip():
+        parsed = urlparse(base_url.strip())
+        host = (parsed.hostname or "").strip().lower()
+        if host in _LOCAL_HOSTS:
+            return True
+    return False
+
+
 def normalize_ollama_base_url(base_url: str | None) -> str:
     """Ensure Ollama base URL points to the OpenAI-compatible /v1 endpoint."""
     if not base_url or not base_url.strip():
@@ -117,9 +213,10 @@ def redact_secret(text: str, secret: str | None) -> str:
 
 
 class BYOKCredentials(BaseModel):
-    """In-memory BYOK provider configuration; API keys are masked in repr/str."""
+    """In-memory universal BYOK provider configuration; API keys are masked in repr/str."""
 
     provider: ProviderName
+    adapter: AdapterType | None = None
     api_key: SecretStr | None = None
     base_url: str | None = None
     tier_fast_model: str | None = None
@@ -130,17 +227,40 @@ class BYOKCredentials(BaseModel):
 
     @model_validator(mode="after")
     def _validate_and_fill_defaults(self) -> BYOKCredentials:
-        key_val = self.api_key.get_secret_value().strip() if self.api_key else ""
-        if self.provider != "ollama" and not key_val:
-            raise ValueError(f"api_key is required for provider '{self.provider}'")
+        self.provider = self.provider.strip().lower()
+        if not self.provider:
+            raise ValueError("provider is required")
 
-        defaults = DEFAULT_MODELS[self.provider]
-        if not self.tier_fast_model:
-            self.tier_fast_model = defaults["tier_fast"]
-        if not self.tier_reasoning_model:
-            self.tier_reasoning_model = defaults["tier_reasoning"]
+        self.adapter = infer_adapter(self.provider, self.adapter)
+        if self.base_url is not None:
+            cleaned_url = self.base_url.strip()
+            self.base_url = cleaned_url or None
+
         if self.provider == "ollama":
             self.base_url = normalize_ollama_base_url(self.base_url)
+        elif not self.base_url:
+            self.base_url = DEFAULT_BASE_URLS.get(self.provider)
+
+        key_val = self.api_key.get_secret_value().strip() if self.api_key else ""
+        if not is_local_provider(self.provider, self.base_url) and not key_val:
+            raise ValueError(f"api_key is required for provider '{self.provider}'")
+
+        defaults = DEFAULT_MODELS.get(self.provider)
+        fast = (self.tier_fast_model or "").strip()
+        reasoning = (self.tier_reasoning_model or "").strip()
+        if not fast and reasoning:
+            fast = reasoning
+        elif not reasoning and fast:
+            reasoning = fast
+        elif not fast and not reasoning:
+            if defaults is not None:
+                fast = defaults["tier_fast"]
+                reasoning = defaults["tier_reasoning"]
+            else:
+                fast = "gpt-4o-mini"
+                reasoning = "gpt-4o"
+        self.tier_fast_model = fast
+        self.tier_reasoning_model = reasoning
         return self
 
     def get_api_key(self) -> str | None:
@@ -150,9 +270,18 @@ class BYOKCredentials(BaseModel):
         return val or None
 
     def model_for_tier(self, tier: ModelTier) -> str:
+        defaults = DEFAULT_MODELS.get(self.provider)
         if tier == "tier_reasoning":
-            return self.tier_reasoning_model or DEFAULT_MODELS[self.provider]["tier_reasoning"]
-        return self.tier_fast_model or DEFAULT_MODELS[self.provider]["tier_fast"]
+            return (
+                self.tier_reasoning_model
+                or self.tier_fast_model
+                or (defaults["tier_reasoning"] if defaults else "gpt-4o")
+            )
+        return (
+            self.tier_fast_model
+            or self.tier_reasoning_model
+            or (defaults["tier_fast"] if defaults else "gpt-4o-mini")
+        )
 
 
 def classify_task_tier(
@@ -209,6 +338,56 @@ def select_tier(
     return classify_task_tier(tier_preference, prompt, attachments).tier
 
 
+def build_model(
+    provider_id: str,
+    adapter: str | None,
+    model_id: str,
+    api_key: str | None,
+    base_url: str | None = None,
+) -> Model:
+    """Universal PydanticAI model factory supporting native Anthropic/Google and any OpenAI-compatible provider."""
+    norm_id = provider_id.strip().lower()
+    resolved_adapter = infer_adapter(norm_id, adapter)
+    cleaned_url = base_url.strip().rstrip("/") if base_url and base_url.strip() else None
+
+    if resolved_adapter == "anthropic":
+        custom_base = (
+            None
+            if not cleaned_url
+            or cleaned_url in ("https://api.anthropic.com", "https://api.anthropic.com/v1")
+            else cleaned_url
+        )
+        return AnthropicModel(
+            model_id,
+            provider=AnthropicProvider(api_key=api_key, base_url=custom_base),
+        )
+
+    if resolved_adapter == "google":
+        custom_base = (
+            None
+            if not cleaned_url
+            or cleaned_url.startswith("https://generativelanguage.googleapis.com")
+            else cleaned_url
+        )
+        return GoogleModel(
+            model_id,
+            provider=GoogleProvider(api_key=api_key, base_url=custom_base),
+        )
+
+    # Universal path: OpenAI, OpenRouter, Groq, DeepSeek, Mistral, Together, NVIDIA, Ollama, Custom
+    if norm_id == "ollama":
+        resolved_base = normalize_ollama_base_url(cleaned_url)
+    else:
+        resolved_base = cleaned_url or DEFAULT_BASE_URLS.get(norm_id, DEFAULT_OPENAI_BASE_URL)
+
+    provider = OpenAICompatibleProvider(
+        name=norm_id or "custom",
+        base_url=resolved_base,
+        api_key=api_key or "not-needed",
+    )
+    return OpenAIChatModel(model_id, provider=provider)
+
+
 def build_pydantic_model(
     creds: BYOKCredentials,
     tier: ModelTier = "tier_fast",
@@ -216,26 +395,22 @@ def build_pydantic_model(
 ) -> tuple[Model, str]:
     """Instantiate a PydanticAI Model using explicit in-memory BYOK credentials."""
     model_name = model_override or creds.model_for_tier(tier)
-    api_key = creds.get_api_key()
+    model = build_model(
+        provider_id=creds.provider,
+        adapter=creds.adapter,
+        model_id=model_name,
+        api_key=creds.get_api_key(),
+        base_url=creds.base_url,
+    )
+    return model, model_name
 
-    if creds.provider == "openai":
-        provider = OpenAIProvider(api_key=api_key, base_url=creds.base_url)
-        return OpenAIChatModel(model_name, provider=provider), model_name
 
-    if creds.provider == "anthropic":
-        provider = AnthropicProvider(api_key=api_key, base_url=creds.base_url)
-        return AnthropicModel(model_name, provider=provider), model_name
-
-    if creds.provider == "gemini":
-        provider = GoogleProvider(api_key=api_key, base_url=creds.base_url)
-        return GoogleModel(model_name, provider=provider), model_name
-
-    if creds.provider == "ollama":
-        base_url = normalize_ollama_base_url(creds.base_url)
-        provider = OpenAIProvider(base_url=base_url, api_key=api_key or "ollama")
-        return OpenAIChatModel(model_name, provider=provider), model_name
-
-    raise ValueError(f"Unsupported provider: {creds.provider}")
+def _model_lookup_candidates(model_name: str) -> list[str]:
+    normalized = model_name.strip().lower()
+    candidates = [normalized]
+    if "/" in normalized:
+        candidates.append(normalized.split("/", 1)[1])
+    return candidates
 
 
 def estimate_cost_usd(
@@ -245,19 +420,24 @@ def estimate_cost_usd(
     output_tokens: int,
     cached_input_tokens: int = 0,
     tier: ModelTier = "tier_fast",
+    base_url: str | None = None,
 ) -> float:
     """Estimate call USD cost from token counts and provider/model rates."""
-    if provider == "ollama":
+    if is_local_provider(provider, base_url):
         return 0.0
 
-    normalized = model_name.strip().lower()
-    rates = MODEL_PRICING_PER_1M.get(normalized)
-    if rates is None:
-        # Prefix fallback for dated snapshots (e.g., gpt-4o-mini-2024-07-18)
-        for prefix, candidate in MODEL_PRICING_PER_1M.items():
-            if normalized.startswith(prefix):
-                rates = candidate
+    rates = None
+    for candidate_name in _model_lookup_candidates(model_name):
+        rates = MODEL_PRICING_PER_1M.get(candidate_name)
+        if rates is not None:
+            break
+        for prefix, candidate_rates in MODEL_PRICING_PER_1M.items():
+            if candidate_name.startswith(prefix):
+                rates = candidate_rates
                 break
+        if rates is not None:
+            break
+
     if rates is None:
         rates = FALLBACK_PRICING_PER_1M[tier]
 
@@ -274,16 +454,20 @@ def estimate_cost_usd(
     return round(cost, 8)
 
 
-def get_context_window(provider: ProviderName, model_name: str) -> int:
+def get_context_window(
+    provider: ProviderName,
+    model_name: str,
+    base_url: str | None = None,
+) -> int:
     """Return nominal context window tokens for a model."""
-    if provider == "ollama":
+    if is_local_provider(provider, base_url):
         return 32_768
-    normalized = model_name.strip().lower()
-    if normalized in CONTEXT_WINDOWS:
-        return CONTEXT_WINDOWS[normalized]
-    for prefix, window in CONTEXT_WINDOWS.items():
-        if normalized.startswith(prefix):
-            return window
+    for candidate_name in _model_lookup_candidates(model_name):
+        if candidate_name in CONTEXT_WINDOWS:
+            return CONTEXT_WINDOWS[candidate_name]
+        for prefix, window in CONTEXT_WINDOWS.items():
+            if candidate_name.startswith(prefix):
+                return window
     return 128_000
 
 
@@ -292,14 +476,18 @@ async def test_provider_connection(
     api_key: str | None,
     model: str | None = None,
     base_url: str | None = None,
+    adapter: str | None = None,
     timeout_sec: float = 15.0,
 ) -> tuple[bool, int, str, str | None]:
     """Run a lightweight BYOK connectivity probe for onboarding (POST /v1/providers/test)."""
     started = time.perf_counter()
-    resolved_model = model or DEFAULT_MODELS[provider]["tier_fast"]
+    norm_id = provider.strip().lower()
+    defaults = DEFAULT_MODELS.get(norm_id)
+    resolved_model = model or (defaults["tier_fast"] if defaults else "gpt-4o-mini")
     try:
         creds = BYOKCredentials(
-            provider=provider,
+            provider=norm_id,
+            adapter=infer_adapter(norm_id, adapter),
             api_key=SecretStr(api_key) if api_key else None,
             base_url=base_url,
             tier_fast_model=resolved_model,

@@ -63,6 +63,7 @@ type HealthResponse struct {
 	ActiveRuns         int          `json:"active_runs"`
 	ProviderConfigured bool         `json:"provider_configured"`
 	Provider           string       `json:"provider"`
+	Adapter            string       `json:"adapter,omitempty"`
 	Models             HealthModels `json:"models"`
 	Spend              HealthSpend  `json:"spend"`
 	DBOK               bool         `json:"db_ok"`
@@ -77,22 +78,28 @@ type ShutdownResponse struct {
 }
 
 type ProviderTestRequest struct {
-	Provider string  `json:"provider"`
-	APIKey   *string `json:"api_key,omitempty"`
-	BaseURL  *string `json:"base_url,omitempty"`
-	Model    *string `json:"model,omitempty"`
+	ProviderID string  `json:"provider_id,omitempty"`
+	Provider   string  `json:"provider,omitempty"`
+	Adapter    string  `json:"adapter,omitempty"`
+	APIKey     *string `json:"api_key,omitempty"`
+	BaseURL    *string `json:"base_url,omitempty"`
+	Model      *string `json:"model,omitempty"`
 }
 
 type ProviderTestResponse struct {
-	OK        bool    `json:"ok"`
-	Provider  string  `json:"provider"`
-	Model     string  `json:"model"`
-	LatencyMS int     `json:"latency_ms"`
-	Error     *string `json:"error,omitempty"`
+	OK         bool    `json:"ok"`
+	ProviderID string  `json:"provider_id,omitempty"`
+	Provider   string  `json:"provider"`
+	Adapter    string  `json:"adapter,omitempty"`
+	Model      string  `json:"model"`
+	LatencyMS  int     `json:"latency_ms"`
+	Error      *string `json:"error,omitempty"`
 }
 
 type CredentialsConfigRequest struct {
-	Provider           string  `json:"provider"`
+	ProviderID         string  `json:"provider_id,omitempty"`
+	Provider           string  `json:"provider,omitempty"`
+	Adapter            string  `json:"adapter,omitempty"`
 	APIKey             *string `json:"api_key,omitempty"`
 	BaseURL            *string `json:"base_url,omitempty"`
 	TierFastModel      *string `json:"tier_fast_model,omitempty"`
@@ -103,7 +110,10 @@ type CredentialsConfigRequest struct {
 
 type CredentialsConfigResponse struct {
 	Configured         bool   `json:"configured"`
+	ProviderID         string `json:"provider_id,omitempty"`
 	Provider           string `json:"provider"`
+	Adapter            string `json:"adapter,omitempty"`
+	BaseURL            string `json:"base_url,omitempty"`
 	TierFastModel      string `json:"tier_fast_model"`
 	TierReasoningModel string `json:"tier_reasoning_model"`
 }

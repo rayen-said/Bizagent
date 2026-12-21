@@ -268,8 +268,15 @@ func buildDaemonCommand(agentDir string, daemonArgs []string) (*exec.Cmd, error)
 
 // SyncCredentials retrieves the BYOK key from OS keyring and loads it into daemon memory.
 func SyncCredentials(ctx context.Context, c *client.Client, cfg *config.Config, secrets config.SecretStore) error {
+	if err := cfg.Normalize(); err != nil {
+		return err
+	}
 	var apiKeyPtr *string
-	if cfg.Provider != "ollama" {
+	if config.IsLocalEndpoint(cfg.Provider, cfg.BaseURL) {
+		if key, err := secrets.GetAPIKey(cfg.Provider); err == nil && strings.TrimSpace(key) != "" {
+			apiKeyPtr = &key
+		}
+	} else {
 		key, err := secrets.GetAPIKey(cfg.Provider)
 		if err != nil {
 			return fmt.Errorf("load %s API key from OS keyring (run `bizagent init`): %w", cfg.Provider, err)
@@ -284,7 +291,9 @@ func SyncCredentials(ctx context.Context, c *client.Client, cfg *config.Config, 
 	fast := cfg.TierFastModel
 	reasoning := cfg.TierReasoningModel
 	_, err := c.ConfigureCredentials(ctx, client.CredentialsConfigRequest{
+		ProviderID:         cfg.Provider,
 		Provider:           cfg.Provider,
+		Adapter:            cfg.Adapter,
 		APIKey:             apiKeyPtr,
 		BaseURL:            baseURLPtr,
 		TierFastModel:      &fast,

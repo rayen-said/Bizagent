@@ -116,22 +116,27 @@ Used by the `Huh?` onboarding wizard (`bizagent init`) to verify BYOK credential
 **Request:**
 ```json
 {
-  "provider": "openai",
-  "api_key": "sk-...",
-  "base_url": null,
-  "model": "gpt-4o-mini"
+  "provider_id": "groq",
+  "provider": "groq",
+  "adapter": "openai_compatible",
+  "api_key": "gsk_...",
+  "base_url": "https://api.groq.com/openai/v1",
+  "model": "llama-3.1-8b-instant"
 }
 ```
-- `provider`: `"openai" | "anthropic" | "gemini" | "ollama"`
-- `api_key`: string or `null` (optional for local `ollama`)
-- `base_url`: optional custom endpoint URL (e.g., `http://127.0.0.1:11434` for Ollama)
+- `provider_id` (or legacy `provider`): any provider ID from `models.dev`, `ollama`, or `custom` (e.g., `"openai"`, `"anthropic"`, `"google"`, `"openrouter"`, `"groq"`, `"deepseek"`, `"ollama"`, `"custom"`)
+- `adapter`: `"openai_compatible" | "anthropic" | "google"` (inferred automatically if omitted)
+- `api_key`: string or `null` (optional for `ollama` or `localhost`/`127.0.0.1` endpoints)
+- `base_url`: explicit provider base URL (required for custom OpenAI-compatible endpoints)
 
 **Response (`200 OK`):**
 ```json
 {
   "ok": true,
-  "provider": "openai",
-  "model": "gpt-4o-mini",
+  "provider_id": "groq",
+  "provider": "groq",
+  "adapter": "openai_compatible",
+  "model": "llama-3.1-8b-instant",
   "latency_ms": 180,
   "error": null
 }
@@ -142,16 +147,18 @@ Used by the `Huh?` onboarding wizard (`bizagent init`) to verify BYOK credential
 ### 3.4 In-Memory BYOK Credential Sync
 `POST /v1/config/credentials`
 
-Transfers BYOK credentials retrieved by the Go CLI from the OS keyring (`zalando/go-keyring`) into the daemon's **in-memory** runtime state. The daemon MUST NOT write `api_key` to `state.db`, logs, or any file on disk. Keeping credentials in daemon memory allows background runs to continue after the Go TUI closes.
+Transfers BYOK credentials retrieved by the Go CLI from the OS keyring (`zalando/go-keyring`) into the daemon's **in-memory** runtime state. The daemon MUST NOT write `api_key` to `state.db`, logs, or any file on disk. Keeping credentials in daemon memory allows background runs to continue after the Go TUI closes and enables zero-restart provider switching via `/connect`.
 
 **Request:**
 ```json
 {
-  "provider": "openai",
-  "api_key": "sk-...",
-  "base_url": null,
-  "tier_fast_model": "gpt-4o-mini",
-  "tier_reasoning_model": "gpt-4o",
+  "provider_id": "groq",
+  "provider": "groq",
+  "adapter": "openai_compatible",
+  "base_url": "https://api.groq.com/openai/v1",
+  "api_key": "gsk_...",
+  "tier_fast_model": "llama-3.1-8b-instant",
+  "tier_reasoning_model": "llama-3.3-70b-versatile",
   "daily_cap_usd": 5.0,
   "monthly_cap_usd": 50.0
 }

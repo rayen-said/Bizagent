@@ -90,6 +90,8 @@ func newTUICmd(rootOpts *RootOptions) *cobra.Command {
 
 			model := tui.NewModel(tui.ModelOptions{
 				Client:              c,
+				HomeDir:             homeDir,
+				Secrets:             secrets,
 				SessionID:           sid,
 				Provider:            cfg.Provider,
 				FastModel:           cfg.TierFastModel,

@@ -30,14 +30,19 @@ def test_goreleaser_config_is_valid_v2_with_all_targets() -> None:
 
     assert (REPO_ROOT / "agent" / "Dockerfile.sandbox").exists()
     assert (REPO_ROOT / "scripts" / "install.sh").exists()
-    assert (REPO_ROOT / "scripts" / "install.ps1").exists()
+    install_ps1 = REPO_ROOT / "scripts" / "install-dev.ps1"
+    if not install_ps1.exists():
+        install_ps1 = REPO_ROOT / "scripts" / "install.ps1"
+    assert install_ps1.exists()
     assert (REPO_ROOT / "README.md").exists()
 
 
 def test_windows_installer_script_builds_cli_and_wrappers(tmp_path: Path) -> None:
     if os.name != "nt":
         return
-    install_ps1 = REPO_ROOT / "scripts" / "install.ps1"
+    install_ps1 = REPO_ROOT / "scripts" / "install-dev.ps1"
+    if not install_ps1.exists():
+        install_ps1 = REPO_ROOT / "scripts" / "install.ps1"
     prefix = tmp_path / "bizagent-prefix"
 
     res = subprocess.run(

@@ -11,6 +11,7 @@ from bizagent.router import (
     ModelTier,
     estimate_cost_usd,
     get_context_window,
+    is_local_provider,
 )
 from bizagent.schemas import SpendWarningPayload, TokenUsagePayload
 
@@ -248,7 +249,7 @@ def estimate_pre_call_cost_usd(
     system_chars: int = 1200,
 ) -> float:
     """Conservatively estimate upcoming LLM call cost before dispatching tokens."""
-    if creds.provider == "ollama":
+    if is_local_provider(creds.provider, creds.base_url):
         return 0.0
     est_input = max(1, int(history_tokens) + ((max(0, prompt_chars) + max(0, system_chars)) // 4))
     est_output = max(512, min(4096, max(256, est_input // 2)))
@@ -258,6 +259,7 @@ def estimate_pre_call_cost_usd(
         est_input,
         est_output,
         tier=tier,
+        base_url=creds.base_url,
     )
 
 
@@ -283,7 +285,7 @@ class SpendTracker:
         run_id: str | None = None,
         estimated_call_cost_usd: float = 0.0,
     ) -> BudgetCheckResult:
-        if creds.provider == "ollama":
+        if is_local_provider(creds.provider, creds.base_url):
             return BudgetCheckResult(allowed=True)
 
         daily_spend, monthly_spend = self.store.get_spend_totals()
@@ -399,7 +401,7 @@ class SpendTracker:
         run_id: str | None = None,
     ) -> SpendWarningPayload | None:
         """Emit a cutoff alert immediately if actual cumulative spend reached daily/monthly caps."""
-        if creds.provider == "ollama":
+        if is_local_provider(creds.provider, creds.base_url):
             return None
         daily_spend, monthly_spend = self.store.get_spend_totals()
         if creds.daily_cap_usd > 0 and daily_spend >= creds.daily_cap_usd:
@@ -460,6 +462,7 @@ class SpendTracker:
             output_tokens,
             cached_input_tokens=cached_tokens,
             tier=tier,
+            base_url=creds.base_url,
         )
         self.audit.log_llm_usage(
             session_id=session_id,
@@ -490,7 +493,7 @@ class SpendTracker:
         session_detail = self.store.get_session(session_id)
         session_cost = session_detail.total_cost_usd if session_detail else run_cost_usd
         new_daily, new_monthly = self.store.get_spend_totals()
-        ctx_window = get_context_window(creds.provider, model_name)
+        ctx_window = get_context_window(creds.provider, model_name, base_url=creds.base_url)
         ctx_pct = round((total_tokens / ctx_window) * 100.0, 2) if ctx_window > 0 else 0.0
 
         return TokenUsagePayload(

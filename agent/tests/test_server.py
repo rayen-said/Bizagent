@@ -273,3 +273,64 @@ async def test_run_cancellation_and_forced_shutdown(tmp_path: Path) -> None:
             assert shut_resp.status_code == 200
             await asyncio.sleep(0.01)
             assert shutdown_called is True
+
+
+async def test_universal_credentials_hot_switch_in_memory_without_disk_leak(tmp_path: Path) -> None:
+    state = DaemonState(home_dir=tmp_path, auth_token="universal-tok")
+    app = create_app(state)
+    headers = {"Authorization": "Bearer universal-tok"}
+
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1) Configure Groq using new provider_id + adapter + base_url schema
+            r1 = await client.post(
+                "/v1/config/credentials",
+                headers=headers,
+                json={
+                    "provider_id": "groq",
+                    "adapter": "openai_compatible",
+                    "base_url": "https://api.groq.com/openai/v1",
+                    "api_key": "gsk_super_secret_groq_key",
+                    "tier_fast_model": "llama-3.1-8b-instant",
+                    "tier_reasoning_model": "llama-3.3-70b-versatile",
+                },
+            )
+            assert r1.status_code == 200
+            b1 = r1.json()
+            assert b1["provider_id"] == "groq"
+            assert b1["provider"] == "groq"
+            assert b1["adapter"] == "openai_compatible"
+            assert b1["tier_fast_model"] == "llama-3.1-8b-instant"
+            assert b1["tier_reasoning_model"] == "llama-3.3-70b-versatile"
+            assert state.credentials is not None
+            assert state.credentials.get_api_key() == "gsk_super_secret_groq_key"
+
+            # 2) Hot-switch to OpenRouter without restarting daemon
+            r2 = await client.post(
+                "/v1/config/credentials",
+                headers=headers,
+                json={
+                    "provider_id": "openrouter",
+                    "adapter": "openai_compatible",
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "api_key": "sk-or-super-secret-router-key",
+                    "tier_fast_model": "google/gemini-2.5-flash",
+                    "tier_reasoning_model": "anthropic/claude-3.7-sonnet",
+                },
+            )
+            assert r2.status_code == 200
+            assert r2.json()["provider_id"] == "openrouter"
+
+            health = (await client.get("/v1/health", headers=headers)).json()
+            assert health["provider"] == "openrouter"
+            assert health["adapter"] == "openai_compatible"
+            assert health["models"]["tier_fast"] == "google/gemini-2.5-flash"
+            assert health["models"]["tier_reasoning"] == "anthropic/claude-3.7-sonnet"
+
+            # 3) Verify neither secret was ever written to disk
+            for p in tmp_path.rglob("*"):
+                if p.is_file():
+                    content = p.read_text(encoding="utf-8", errors="ignore")
+                    assert "gsk_super_secret_groq_key" not in content
+                    assert "sk-or-super-secret-router-key" not in content

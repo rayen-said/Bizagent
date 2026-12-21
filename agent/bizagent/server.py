@@ -584,6 +584,7 @@ def create_app(state: DaemonState | None = None) -> FastAPI:
             active_runs=daemon_state.active_runs_count,
             provider_configured=creds is not None,
             provider=creds.provider if creds else None,
+            adapter=creds.adapter if creds else None,
             models=HealthModels(
                 tier_fast=creds.tier_fast_model if creds else None,
                 tier_reasoning=creds.tier_reasoning_model if creds else None,
@@ -622,15 +623,19 @@ def create_app(state: DaemonState | None = None) -> FastAPI:
         dependencies=[Depends(require_auth)],
     )
     async def test_provider(req: ProviderTestRequest) -> ProviderTestResponse:
+        provider_id = req.provider_id or req.provider or ""
         ok, latency_ms, resolved_model, err = await test_provider_connection(
-            provider=req.provider,
+            provider=provider_id,
             api_key=req.api_key,
             model=req.model,
             base_url=req.base_url,
+            adapter=req.adapter,
         )
         return ProviderTestResponse(
             ok=ok,
-            provider=req.provider,
+            provider_id=provider_id,
+            provider=provider_id,
+            adapter=req.adapter or "openai_compatible",
             model=resolved_model,
             latency_ms=latency_ms,
             error=err,
@@ -644,9 +649,11 @@ def create_app(state: DaemonState | None = None) -> FastAPI:
     async def configure_credentials(
         req: CredentialsConfigRequest,
     ) -> CredentialsConfigResponse:
+        provider_id = req.provider_id or req.provider or ""
         try:
             creds = BYOKCredentials(
-                provider=req.provider,
+                provider=provider_id,
+                adapter=req.adapter,
                 api_key=SecretStr(req.api_key) if req.api_key else None,
                 base_url=req.base_url,
                 tier_fast_model=req.tier_fast_model,
@@ -665,7 +672,10 @@ def create_app(state: DaemonState | None = None) -> FastAPI:
         daemon_state.credentials = creds
         return CredentialsConfigResponse(
             configured=True,
+            provider_id=creds.provider,
             provider=creds.provider,
+            adapter=creds.adapter or "openai_compatible",
+            base_url=creds.base_url,
             tier_fast_model=creds.model_for_tier("tier_fast"),
             tier_reasoning_model=creds.model_for_tier("tier_reasoning"),
         )

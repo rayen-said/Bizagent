@@ -41,7 +41,9 @@ archives:
       - docs/api_contract.md
       - skills/**/*
       - scripts/install.sh
-      - scripts/install.ps1
+      - scripts/install-dev.sh
+      - scripts/install-dev.ps1
+      - scripts/script.ps1
       - agent/pyproject.toml
       - agent/uv.lock
       - agent/Dockerfile.sandbox

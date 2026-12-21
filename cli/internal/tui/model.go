@@ -13,6 +13,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/hermes/bizagent/cli/internal/client"
+	"github.com/hermes/bizagent/cli/internal/config"
+	"github.com/hermes/bizagent/cli/internal/providers"
 	"github.com/hermes/bizagent/cli/internal/theme"
 )
 
@@ -22,11 +24,16 @@ type DaemonAPI interface {
 	StreamRunEvents(ctx context.Context, runID string, afterSeq int) (<-chan client.StreamItem, error)
 	CancelRun(ctx context.Context, runID string) (*client.CancelRunResponse, error)
 	SubmitApproval(ctx context.Context, approvalID string, req client.ApprovalDecisionRequest) (*client.ApprovalDecisionResponse, error)
+	ConfigureCredentials(ctx context.Context, req client.CredentialsConfigRequest) (*client.CredentialsConfigResponse, error)
 }
 
 // ModelOptions configures a Bubble Tea TUI session.
 type ModelOptions struct {
 	Client              DaemonAPI
+	HomeDir             string
+	Secrets             config.SecretStore
+	Registry            *providers.Registry
+	DiscoverFn          ConnectDiscoverFn
 	SessionID           string
 	Provider            string
 	FastModel           string
@@ -71,9 +78,20 @@ type approvalSubmitResultMsg struct {
 	err        error
 }
 
+type connectSyncResultMsg struct {
+	providerID     string
+	fastModel      string
+	reasoningModel string
+	err            error
+}
+
 // Model implements tea.Model for the interactive bizagent TUI.
 type Model struct {
 	api                 DaemonAPI
+	homeDir             string
+	secrets             config.SecretStore
+	registry            *providers.Registry
+	discoverFn          ConnectDiscoverFn
 	sessionID           string
 	provider            string
 	activeModel         string
@@ -108,6 +126,7 @@ type Model struct {
 	lastErr      string
 	tier1Modal   *Tier1Modal
 	tier2Modal   *Tier2Modal
+	connectModal *ConnectModal
 }
 
 // NewModel creates a ready-to-run Bubble Tea TUI model.
@@ -154,6 +173,10 @@ func NewModel(opts ModelOptions) Model {
 
 	m := Model{
 		api:             opts.Client,
+		homeDir:         opts.HomeDir,
+		secrets:         opts.Secrets,
+		registry:        opts.Registry,
+		discoverFn:      opts.DiscoverFn,
 		sessionID:       opts.SessionID,
 		provider:        opts.Provider,
 		activeModel:     modelName,
@@ -203,9 +226,19 @@ func (m Model) LastUsage() (tokens int, runCost, sessionCost, dailySpend float64
 	return m.totalTokens, m.runCostUSD, m.sessionCostUSD, m.dailySpendUSD
 }
 
-// HasActiveModal reports whether a Tier 1 or Tier 2 HITL modal is currently awaiting user input.
+// HasActiveModal reports whether a Tier 1, Tier 2, or /connect modal is currently awaiting user input.
 func (m Model) HasActiveModal() bool {
-	return m.tier1Modal != nil || m.tier2Modal != nil
+	return m.tier1Modal != nil || m.tier2Modal != nil || m.connectModal != nil
+}
+
+// HasConnectModal reports whether the interactive /connect switcher modal is open.
+func (m Model) HasConnectModal() bool {
+	return m.connectModal != nil
+}
+
+// ActiveProvider returns the currently active provider ID and model shown in the TUI.
+func (m Model) ActiveProvider() (string, string) {
+	return m.provider, m.activeModel
 }
 
 // ActiveModalTier returns 1, 2, or 0 if no HITL modal is open.
@@ -247,7 +280,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 
-		// Route all non-Ctrl+C keys to an active HITL modal first.
+		// Route all non-Ctrl+C keys to an active modal first.
 		if m.tier1Modal != nil {
 			updated, cmd := m.tier1Modal.Update(msg)
 			m.tier1Modal = &updated
@@ -256,6 +289,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.tier2Modal != nil {
 			updated, cmd := m.tier2Modal.Update(msg)
 			m.tier2Modal = &updated
+			return m, cmd
+		}
+		if m.connectModal != nil {
+			updated, cmd := m.connectModal.Update(msg)
+			m.connectModal = &updated
 			return m, cmd
 		}
 
@@ -293,6 +331,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.input.SetValue("")
 			m.lastErr = ""
+
+			// Handle TUI slash command: /connect [provider_id]
+			if prompt == "/connect" || strings.HasPrefix(prompt, "/connect ") {
+				arg := strings.TrimSpace(strings.TrimPrefix(prompt, "/connect"))
+				return m.handleConnectCommand(arg)
+			}
+
 			m.spendWarning = ""
 			m.spendAlert = nil
 			m.entries = append(m.entries, ChatEntry{Role: "user", Content: prompt})
@@ -380,10 +425,40 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshViewport()
 		return m, nil
 
+	case ConnectCancelledMsg:
+		m.connectModal = nil
+		m.refreshViewport()
+		return m, nil
+
+	case ConnectCompletedMsg:
+		m.connectModal = nil
+		return m, m.applyConnectSelectionCmd(msg)
+
+	case connectSyncResultMsg:
+		if msg.err != nil {
+			m.lastErr = fmt.Sprintf("Provider switch failed: %v", msg.err)
+		} else {
+			m.provider = msg.providerID
+			m.activeModel = msg.fastModel
+			m.activeTier = "tier_fast"
+			m.entries = append(m.entries, ChatEntry{
+				Role:    "system",
+				Content: fmt.Sprintf("Connected provider %s (fast: %s, reasoning: %s).", msg.providerID, msg.fastModel, msg.reasoningModel),
+			})
+		}
+		m.refreshViewport()
+		return m, nil
+
 	case runErrMsg:
 		m.lastErr = msg.err.Error()
 		m.finishStreaming()
 		return m, nil
+	}
+
+	if m.connectModal != nil {
+		updated, cmd := m.connectModal.Update(msg)
+		m.connectModal = &updated
+		return m, cmd
 	}
 
 	var vpCmd tea.Cmd
@@ -580,7 +655,7 @@ func (m *Model) relayout() {
 
 func (m *Model) refreshViewport() {
 	if len(m.entries) == 0 {
-		m.viewport.SetContent("Welcome to bizagent. Type a prompt (e.g. 'Summarize ./bank.csv') and press Enter.")
+		m.viewport.SetContent("Welcome to bizagent. Type a prompt (e.g. 'Summarize ./bank.csv') or '/connect' to switch AI providers.")
 		return
 	}
 
@@ -626,6 +701,8 @@ func (m Model) View() string {
 		bottomPanel = m.tier2Modal.View(m.width)
 	} else if m.tier1Modal != nil {
 		bottomPanel = m.tier1Modal.View(m.width)
+	} else if m.connectModal != nil {
+		bottomPanel = m.connectModal.View(m.width)
 	}
 	status := m.theme.StatusBar.Width(maxInt(26, m.width)).Render(m.renderStatusBar())
 
@@ -737,6 +814,148 @@ func submitApprovalCmd(api DaemonAPI, approvalID string, req client.ApprovalDeci
 	return func() tea.Msg {
 		resp, err := api.SubmitApproval(context.Background(), approvalID, req)
 		return approvalSubmitResultMsg{approvalID: approvalID, resp: resp, err: err}
+	}
+}
+
+func (m Model) resolveSecrets() config.SecretStore {
+	if m.secrets != nil {
+		return m.secrets
+	}
+	return config.NewOSKeyringStore()
+}
+
+func (m Model) resolveRegistry() *providers.Registry {
+	if m.registry != nil {
+		return m.registry
+	}
+	return providers.NewRegistry(m.homeDir)
+}
+
+func (m Model) handleConnectCommand(targetProvider string) (tea.Model, tea.Cmd) {
+	secrets := m.resolveSecrets()
+	var savedCfg *config.Config
+	if m.homeDir != "" {
+		if loaded, err := config.Load(m.homeDir); err == nil {
+			savedCfg = loaded
+		}
+	}
+
+	// Quick-switch if user typed `/connect <already_configured_provider_id>`
+	if target := strings.ToLower(strings.TrimSpace(targetProvider)); target != "" && savedCfg != nil {
+		if pc, ok := savedCfg.Providers[target]; ok {
+			local := config.IsLocalEndpoint(target, pc.BaseURL)
+			_, kErr := secrets.GetAPIKey(target)
+			if local || kErr == nil {
+				return m, m.applyConnectSelectionCmd(ConnectCompletedMsg{
+					ProviderID:     target,
+					ProviderName:   pc.Name,
+					Adapter:        pc.Adapter,
+					BaseURL:        pc.BaseURL,
+					KeepSavedKey:   true,
+					FastModel:      pc.TierFastModel,
+					ReasoningModel: pc.TierReasoningModel,
+				})
+			}
+		}
+	}
+
+	all := m.resolveRegistry().ListProviders(context.Background())
+	modal := NewConnectModal(m.theme, all, savedCfg, secrets, m.discoverFn, targetProvider)
+	m.connectModal = &modal
+	return m, nil
+}
+
+func (m Model) applyConnectSelectionCmd(sel ConnectCompletedMsg) tea.Cmd {
+	homeDir := m.homeDir
+	secrets := m.resolveSecrets()
+	api := m.api
+	dailyCap := m.dailyCapUSD
+	monthlyCap := m.monthlyCapUSD
+
+	return func() tea.Msg {
+		providerID := strings.ToLower(strings.TrimSpace(sel.ProviderID))
+		adapter := config.InferAdapter(providerID, sel.Adapter)
+		baseURL := strings.TrimSpace(sel.BaseURL)
+		if baseURL == "" {
+			baseURL = config.DefaultBaseURLForProvider(providerID)
+		}
+
+		apiKey := strings.TrimSpace(sel.APIKey)
+		if sel.KeepSavedKey || (apiKey == "" && !config.IsLocalEndpoint(providerID, baseURL)) {
+			if stored, err := secrets.GetAPIKey(providerID); err == nil {
+				apiKey = stored
+			}
+		}
+		if !config.IsLocalEndpoint(providerID, baseURL) && apiKey == "" {
+			return connectSyncResultMsg{err: fmt.Errorf("no API key found for provider %q", providerID)}
+		}
+		if apiKey != "" && !sel.KeepSavedKey {
+			if err := secrets.SetAPIKey(providerID, apiKey); err != nil {
+				return connectSyncResultMsg{err: fmt.Errorf("save keyring key: %w", err)}
+			}
+		}
+
+		var cfg config.Config
+		if homeDir != "" {
+			if existing, err := config.Load(homeDir); err == nil && existing != nil {
+				cfg = *existing
+			}
+		}
+		if cfg.DailyCapUSD <= 0 {
+			cfg.DailyCapUSD = dailyCap
+		}
+		if cfg.MonthlyCapUSD <= 0 {
+			cfg.MonthlyCapUSD = monthlyCap
+		}
+		cfg.UpsertProvider(providerID, config.ProviderConfig{
+			Name:               sel.ProviderName,
+			BaseURL:            baseURL,
+			Adapter:            adapter,
+			TierFastModel:      sel.FastModel,
+			TierReasoningModel: sel.ReasoningModel,
+		}, true)
+		if err := cfg.Normalize(); err != nil {
+			return connectSyncResultMsg{err: err}
+		}
+		if homeDir != "" {
+			if err := config.Save(homeDir, cfg); err != nil {
+				return connectSyncResultMsg{err: fmt.Errorf("save config.json: %w", err)}
+			}
+		}
+
+		if api != nil {
+			var keyPtr *string
+			if apiKey != "" {
+				keyPtr = &apiKey
+			}
+			var basePtr *string
+			if cfg.BaseURL != "" {
+				u := cfg.BaseURL
+				basePtr = &u
+			}
+			fast := cfg.TierFastModel
+			reasoning := cfg.TierReasoningModel
+			_, err := api.ConfigureCredentials(context.Background(), client.CredentialsConfigRequest{
+				ProviderID:         cfg.Provider,
+				Provider:           cfg.Provider,
+				Adapter:            cfg.Adapter,
+				APIKey:             keyPtr,
+				BaseURL:            basePtr,
+				TierFastModel:      &fast,
+				TierReasoningModel: &reasoning,
+				DailyCapUSD:        cfg.DailyCapUSD,
+				MonthlyCapUSD:      cfg.MonthlyCapUSD,
+			})
+			if err != nil {
+				return connectSyncResultMsg{err: err}
+			}
+		}
+
+		return connectSyncResultMsg{
+			providerID:     cfg.Provider,
+			fastModel:      cfg.TierFastModel,
+			reasoningModel: cfg.TierReasoningModel,
+		}
 	}
 }
 

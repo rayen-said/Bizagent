@@ -5,9 +5,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from bizagent.router import ModelTier, ProviderName, TierPreference
+from bizagent.router import AdapterType, ModelTier, ProviderName, TierPreference, infer_adapter
 
 SCHEMA_VERSION = "1.0"
 
@@ -76,6 +76,7 @@ class HealthResponse(BaseModel):
     active_runs: int
     provider_configured: bool
     provider: ProviderName | None = None
+    adapter: AdapterType | None = None
     models: HealthModels = Field(default_factory=HealthModels)
     spend: HealthSpend = Field(default_factory=HealthSpend)
     db_ok: bool = True
@@ -90,22 +91,38 @@ class ShutdownResponse(BaseModel):
 
 
 class ProviderTestRequest(BaseModel):
-    provider: ProviderName
+    provider_id: ProviderName | None = None
+    provider: ProviderName | None = None
+    adapter: AdapterType | None = None
     api_key: str | None = None
     base_url: str | None = None
     model: str | None = None
 
+    @model_validator(mode="after")
+    def _sync_provider_id(self) -> ProviderTestRequest:
+        resolved = (self.provider_id or self.provider or "").strip().lower()
+        if not resolved:
+            raise ValueError("provider_id (or provider) is required")
+        self.provider_id = resolved
+        self.provider = resolved
+        self.adapter = infer_adapter(resolved, self.adapter)
+        return self
+
 
 class ProviderTestResponse(BaseModel):
     ok: bool
+    provider_id: ProviderName
     provider: ProviderName
+    adapter: AdapterType = "openai_compatible"
     model: str
     latency_ms: int
     error: str | None = None
 
 
 class CredentialsConfigRequest(BaseModel):
-    provider: ProviderName
+    provider_id: ProviderName | None = None
+    provider: ProviderName | None = None
+    adapter: AdapterType | None = None
     api_key: str | None = None
     base_url: str | None = None
     tier_fast_model: str | None = None
@@ -113,10 +130,23 @@ class CredentialsConfigRequest(BaseModel):
     daily_cap_usd: float = Field(default=5.0, ge=0.0)
     monthly_cap_usd: float = Field(default=50.0, ge=0.0)
 
+    @model_validator(mode="after")
+    def _sync_provider_id(self) -> CredentialsConfigRequest:
+        resolved = (self.provider_id or self.provider or "").strip().lower()
+        if not resolved:
+            raise ValueError("provider_id (or provider) is required")
+        self.provider_id = resolved
+        self.provider = resolved
+        self.adapter = infer_adapter(resolved, self.adapter)
+        return self
+
 
 class CredentialsConfigResponse(BaseModel):
     configured: bool = True
+    provider_id: ProviderName
     provider: ProviderName
+    adapter: AdapterType = "openai_compatible"
+    base_url: str | None = None
     tier_fast_model: str
     tier_reasoning_model: str
 

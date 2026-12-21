@@ -11,14 +11,14 @@
 - **Stack:**
   - **Track A (Go CLI & TUI):** Go (`cli/go.mod`), Cobra, Charm libraries (`bubbletea`, `lipgloss`, `bubbles`, `glamour`, `huh`), `zalando/go-keyring`, GoReleaser, VHS (`.tape` demos).
   - **Track B (Python Daemon & Tools):** Python managed via `uv` (`agent/pyproject.toml`), `pydantic-ai`, `fastapi`, `uvicorn`, `polars` (CSV extraction), `pdfplumber` (PDF extraction), SQLite + FTS5, regex/Presidio PII scrubber.
-- **Key Patterns:** Client/daemon split over Unix socket / `127.0.0.1` SSE streaming; BYOK multi-provider factory (OpenAI, Anthropic, Gemini, Ollama) with `tier_fast` / `tier_reasoning` routing; 3-Tier HITL Permission Engine (Tier 0 auto-allow, Tier 1 confirm-once `[y/N/edit]`, Tier 2 explicit phrase/PIN signoff); dynamic `profile.md` system prompt injection, FTS5 `SKILL.md` playbook retrieval, and 70% context window auto-compaction.
+- **Key Patterns:** Client/daemon split over Unix socket / `127.0.0.1` SSE streaming; Universal BYOK multi-provider runtime (`models.dev` provider registry + live `/models` discovery + native `anthropic`/`google` & universal `OpenAICompatibleProvider` adapters) with `tier_fast` / `tier_reasoning` routing and `/connect` TUI hot-switching; 3-Tier HITL Permission Engine (Tier 0 auto-allow, Tier 1 confirm-once `[y/N/edit]`, Tier 2 explicit phrase/PIN signoff); dynamic `profile.md` system prompt injection, FTS5 `SKILL.md` playbook retrieval, and 70% context window auto-compaction.
 
 ## Repository Structure
 - Current workspace directory (`.`) is the monorepo root (where `.git` is initialized):
   - `.workspace/` — Persistent project context (`CONTEXT.md`), active working brief (`STATUS.md`), and execution roadmap (`MILESTONES.md`).
   - `bizagent_task_plan.md` — Original task plan specification (read-only).
   - `docs/` — Shared documentation, including locked `docs/api_contract.md` JSON/SSE schema.
-  - `cli/` — Go CLI/TUI module (`cli/cmd/bizagent`, `cli/internal/client/`, onboarding wizard, chat viewport, HITL modals).
+  - `cli/` — Go CLI/TUI module (`cli/cmd/bizagent`, `cli/internal/client/`, `cli/internal/providers/` registry & live discovery, onboarding wizard, chat viewport, `/connect` provider switcher, HITL modals).
   - `agent/` — Python `uv` project (`agent/bizagent/` containing `router.py`, `server.py`, `memory.py`, `policy.py`, `mcp_bus.py`, `audit.py`).
   - `skills/` — `SKILL.md` playbooks indexed and retrieved on demand via SQLite FTS5.
 

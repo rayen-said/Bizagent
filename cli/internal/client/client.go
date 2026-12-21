@@ -177,17 +177,35 @@ func (c *Client) Shutdown(ctx context.Context, force bool) (*ShutdownResponse, e
 }
 
 func (c *Client) TestProvider(ctx context.Context, req ProviderTestRequest) (*ProviderTestResponse, error) {
+	if req.ProviderID == "" && req.Provider != "" {
+		req.ProviderID = req.Provider
+	}
+	if req.Provider == "" && req.ProviderID != "" {
+		req.Provider = req.ProviderID
+	}
 	var out ProviderTestResponse
 	if err := c.doJSON(ctx, http.MethodPost, "/v1/providers/test", req, &out); err != nil {
 		return nil, err
+	}
+	if out.Provider == "" && out.ProviderID != "" {
+		out.Provider = out.ProviderID
 	}
 	return &out, nil
 }
 
 func (c *Client) ConfigureCredentials(ctx context.Context, req CredentialsConfigRequest) (*CredentialsConfigResponse, error) {
+	if req.ProviderID == "" && req.Provider != "" {
+		req.ProviderID = req.Provider
+	}
+	if req.Provider == "" && req.ProviderID != "" {
+		req.Provider = req.ProviderID
+	}
 	var out CredentialsConfigResponse
 	if err := c.doJSON(ctx, http.MethodPost, "/v1/config/credentials", req, &out); err != nil {
 		return nil, err
+	}
+	if out.Provider == "" && out.ProviderID != "" {
+		out.Provider = out.ProviderID
 	}
 	return &out, nil
 }

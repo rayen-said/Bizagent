@@ -64,3 +64,13 @@
 2. [x] **Step 5.2 (P4.2):** Enforce strict daily/monthly BYOK spend cutoffs with pre-call TUI warnings before expensive requests (`agent/bizagent/audit.py`, `cli/`)
 3. [x] **Step 5.3 (P4.3):** Configure GoReleaser builds for the Go CLI and an installer/launcher for the local Python daemon (`.`)
 4. [x] **Step 5.4 (P4.4):** Record VHS demo scripts (`.tape`) covering onboarding and core small-business workflows (`.`)
+
+## Milestone 6: Universal BYOK Provider Support & Live Model Discovery
+**Goal:** Replace the 4-provider hardcoded enum with a universal `models.dev` registry, live `/models` discovery, `active_provider` + `providers` config/keyring schema, TUI `/connect` hot-switcher, and PydanticAI `OpenAICompatibleProvider` runtime (`agy_implementation_spec_universal_byok_provider_support.md`).
+**Acceptance Criteria:** Go unit tests mock `models.dev` caching/offline fallback and `/models` discovery (`200`, `401`, `404`); Python tests verify `build_model` (`AnthropicModel`, `GoogleModel`, `OpenAIChatModel` + `OpenAICompatibleProvider`) and in-memory `POST /v1/config/credentials`; `go test -v -count=1 ./...` and `uv run pytest -v` pass; end-to-end smoke test configures a non-hardcoded provider (`groq` / `openrouter`) and streams a TUI response.
+
+1. [x] **Step 6.1:** Update Python PydanticAI daemon (`router.py`, `schemas.py`, `server.py`, `agent_core.py`, `audit.py`) with universal `build_model` (`OpenAICompatibleProvider`) and dynamic `POST /v1/config/credentials` (`agent/`)
+2. [x] **Step 6.2:** Migrate Go `config.json` to `active_provider` + `providers` map and OS keyring accounts to `provider:<provider_id>` (`cli/internal/config/`)
+3. [x] **Step 6.3:** Implement `cli/internal/providers` (`registry.go` `models.dev` 24h cache + offline fallback, `discover.go` live `/models` discovery across OpenAI-compatible/Anthropic/Google) (`cli/internal/providers/`)
+4. [x] **Step 6.4:** Upgrade `bizagent init` wizard (`cli/internal/tui/init.go`, `cli/internal/onboard/`) with live discovery spinner and add TUI `/connect` provider/model hot-switcher (`cli/internal/tui/connect_modal.go`, `cli/internal/tui/model.go`)
+5. [x] **Step 6.5:** Verify full Go & Python test suites, run universal provider CLI/TUI smoke test, and finalize `.workspace/` sync (`cli/`, `agent/`, `docs/api_contract.md`)
