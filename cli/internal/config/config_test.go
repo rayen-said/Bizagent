@@ -151,3 +151,33 @@ func TestMemorySecretStoreRoundTrip(t *testing.T) {
 		t.Fatal("expected error after DeleteAPIKey")
 	}
 }
+
+func TestConfigPreferencesDefaultTierAutoUpdateAndNoIcons(t *testing.T) {
+	home := t.TempDir()
+	cfg := Config{
+		Provider:    "openai",
+		DefaultTier: "reasoning",
+		NoIcons:     true,
+	}
+	if !cfg.AutoUpdateEnabled() {
+		t.Fatal("expected AutoUpdateEnabled default true")
+	}
+	cfg.SetAutoUpdate(false)
+	if err := Save(home, cfg); err != nil {
+		t.Fatalf("Save preferences failed: %v", err)
+	}
+
+	loaded, err := Load(home)
+	if err != nil {
+		t.Fatalf("Load preferences failed: %v", err)
+	}
+	if loaded.DefaultTier != "tier_reasoning" {
+		t.Fatalf("expected DefaultTier=tier_reasoning, got %q", loaded.DefaultTier)
+	}
+	if loaded.AutoUpdateEnabled() {
+		t.Fatal("expected AutoUpdateEnabled=false after SetAutoUpdate(false)")
+	}
+	if !loaded.NoIcons {
+		t.Fatal("expected NoIcons=true persisted")
+	}
+}

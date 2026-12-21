@@ -88,6 +88,10 @@ func newTUICmd(rootOpts *RootOptions) *cobra.Command {
 				darkBg = lipgloss.HasDarkBackground()
 			}
 
+			noIcons := rootOpts.NoIcons || cfg.NoIcons
+			autoUpdate := cfg.AutoUpdateEnabled()
+			enableUpdateCheck := autoUpdate && !isTruthyEnv("BIZAGENT_NO_UPDATE_CHECK")
+
 			model := tui.NewModel(tui.ModelOptions{
 				Client:              c,
 				HomeDir:             homeDir,
@@ -96,14 +100,17 @@ func newTUICmd(rootOpts *RootOptions) *cobra.Command {
 				Provider:            cfg.Provider,
 				FastModel:           cfg.TierFastModel,
 				ReasoningModel:      cfg.TierReasoningModel,
+				DefaultTier:         cfg.DefaultTier,
 				DailyCapUSD:         cfg.DailyCapUSD,
 				MonthlyCapUSD:       cfg.MonthlyCapUSD,
 				InitialDailySpend:   initDaily,
 				InitialMonthlySpend: initMonthly,
 				InitialMessages:     initialMessages,
 				AttachRunID:         attachRunID,
-				NoIcons:             rootOpts.NoIcons,
+				NoIcons:             noIcons,
 				DarkBackground:      darkBg,
+				AutoUpdate:          autoUpdate,
+				EnableUpdateCheck:   enableUpdateCheck,
 			})
 
 			p := tea.NewProgram(model, tea.WithAltScreen())

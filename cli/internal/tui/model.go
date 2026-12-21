@@ -16,10 +16,16 @@ import (
 	"github.com/hermes/bizagent/cli/internal/config"
 	"github.com/hermes/bizagent/cli/internal/providers"
 	"github.com/hermes/bizagent/cli/internal/theme"
+	"github.com/hermes/bizagent/cli/internal/updater"
+	"github.com/hermes/bizagent/cli/internal/version"
 )
 
 // DaemonAPI is the minimal daemon client surface required by the Bubble Tea TUI.
 type DaemonAPI interface {
+	Health(ctx context.Context) (*client.HealthResponse, error)
+	CreateSession(ctx context.Context, title string) (*client.SessionSummary, error)
+	ListSessions(ctx context.Context) ([]client.SessionSummary, error)
+	GetSession(ctx context.Context, sessionID string) (*client.SessionDetail, error)
 	StartRun(ctx context.Context, sessionID string, req client.CreateRunRequest) (*client.CreateRunResponse, error)
 	StreamRunEvents(ctx context.Context, runID string, afterSeq int) (<-chan client.StreamItem, error)
 	CancelRun(ctx context.Context, runID string) (*client.CancelRunResponse, error)
@@ -34,10 +40,12 @@ type ModelOptions struct {
 	Secrets             config.SecretStore
 	Registry            *providers.Registry
 	DiscoverFn          ConnectDiscoverFn
+	Updater             *updater.Updater
 	SessionID           string
 	Provider            string
 	FastModel           string
 	ReasoningModel      string
+	DefaultTier         string
 	DailyCapUSD         float64
 	MonthlyCapUSD       float64
 	InitialDailySpend   float64
@@ -46,6 +54,8 @@ type ModelOptions struct {
 	AttachRunID         string
 	NoIcons             bool
 	DarkBackground      bool
+	AutoUpdate          bool
+	EnableUpdateCheck   bool
 }
 
 // ChatEntry represents a single rendered turn or status block in the chat viewport.
@@ -92,10 +102,14 @@ type Model struct {
 	secrets             config.SecretStore
 	registry            *providers.Registry
 	discoverFn          ConnectDiscoverFn
+	updater             *updater.Updater
 	sessionID           string
 	provider            string
+	fastModel           string
+	reasoningModel      string
 	activeModel         string
 	activeTier          string
+	tierPreference      string
 	dailyCapUSD         float64
 	monthlyCapUSD       float64
 	dailySpendUSD       float64
@@ -106,6 +120,8 @@ type Model struct {
 	contextPct          float64
 	noIcons             bool
 	darkBackground      bool
+	autoUpdate          bool
+	enableUpdateCheck   bool
 	glamourStyle        string
 	theme               theme.Theme
 
@@ -115,18 +131,20 @@ type Model struct {
 	viewport            viewport.Model
 	input               textinput.Model
 
-	entries      []ChatEntry
-	streaming    bool
-	activeRunID  string
-	activeStream <-chan client.StreamItem
-	streamCancel context.CancelFunc
-	activeTool   string
-	spendWarning string
-	spendAlert   *client.SpendWarningPayload
-	lastErr      string
-	tier1Modal   *Tier1Modal
-	tier2Modal   *Tier2Modal
-	connectModal *ConnectModal
+	entries       []ChatEntry
+	streaming     bool
+	activeRunID   string
+	activeStream  <-chan client.StreamItem
+	streamCancel  context.CancelFunc
+	activeTool    string
+	spendWarning  string
+	spendAlert    *client.SpendWarningPayload
+	lastErr       string
+	tier1Modal    *Tier1Modal
+	tier2Modal    *Tier2Modal
+	connectModal  *ConnectModal
+	modelModal    *ModelModal
+	settingsModal *SettingsModal
 }
 
 // NewModel creates a ready-to-run Bubble Tea TUI model.
@@ -171,31 +189,49 @@ func NewModel(opts ModelOptions) Model {
 		initEntries = append(initEntries, ChatEntry{Role: "assistant", Content: "", Streaming: true})
 	}
 
+	tierPref, tErr := config.NormalizeTier(opts.DefaultTier)
+	if tErr != nil || tierPref == "" {
+		tierPref = "auto"
+	}
+	activeTier := "tier_fast"
+	if tierPref == "tier_reasoning" {
+		activeTier = "tier_reasoning"
+		if opts.ReasoningModel != "" {
+			modelName = opts.ReasoningModel
+		}
+	}
+
 	m := Model{
-		api:             opts.Client,
-		homeDir:         opts.HomeDir,
-		secrets:         opts.Secrets,
-		registry:        opts.Registry,
-		discoverFn:      opts.DiscoverFn,
-		sessionID:       opts.SessionID,
-		provider:        opts.Provider,
-		activeModel:     modelName,
-		activeTier:      "tier_fast",
-		dailyCapUSD:     dailyCap,
-		monthlyCapUSD:   monthlyCap,
-		dailySpendUSD:   opts.InitialDailySpend,
-		monthlySpendUSD: opts.InitialMonthlySpend,
-		noIcons:         opts.NoIcons,
-		darkBackground:  opts.DarkBackground,
-		glamourStyle:    styleName,
-		theme:           th,
-		width:           80,
-		height:          24,
-		viewport:        vp,
-		input:           ti,
-		entries:         initEntries,
-		streaming:       streaming,
-		activeRunID:     activeRunID,
+		api:               opts.Client,
+		homeDir:           opts.HomeDir,
+		secrets:           opts.Secrets,
+		registry:          opts.Registry,
+		discoverFn:        opts.DiscoverFn,
+		updater:           opts.Updater,
+		sessionID:         opts.SessionID,
+		provider:          opts.Provider,
+		fastModel:         opts.FastModel,
+		reasoningModel:    opts.ReasoningModel,
+		activeModel:       modelName,
+		activeTier:        activeTier,
+		tierPreference:    tierPref,
+		dailyCapUSD:       dailyCap,
+		monthlyCapUSD:     monthlyCap,
+		dailySpendUSD:     opts.InitialDailySpend,
+		monthlySpendUSD:   opts.InitialMonthlySpend,
+		noIcons:           opts.NoIcons,
+		darkBackground:    opts.DarkBackground,
+		autoUpdate:        opts.AutoUpdate,
+		enableUpdateCheck: opts.EnableUpdateCheck,
+		glamourStyle:      styleName,
+		theme:             th,
+		width:             80,
+		height:            24,
+		viewport:          vp,
+		input:             ti,
+		entries:           initEntries,
+		streaming:         streaming,
+		activeRunID:       activeRunID,
 	}
 	m.relayout()
 	m.refreshViewport()
@@ -203,12 +239,16 @@ func NewModel(opts ModelOptions) Model {
 }
 
 func (m Model) Init() tea.Cmd {
+	cmds := []tea.Cmd{textinput.Blink}
 	if m.activeRunID != "" && m.api != nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		_ = cancel // cancelled on quit/finish via runStartedMsg stream lifecycle
-		return tea.Batch(textinput.Blink, attachRunCmd(ctx, m.api, m.activeRunID))
+		cmds = append(cmds, attachRunCmd(ctx, m.api, m.activeRunID))
 	}
-	return textinput.Blink
+	if m.enableUpdateCheck {
+		cmds = append(cmds, m.checkUpdateStartupCmd())
+	}
+	return tea.Batch(cmds...)
 }
 
 // IsStreaming reports whether an agent run is currently streaming.
@@ -226,14 +266,24 @@ func (m Model) LastUsage() (tokens int, runCost, sessionCost, dailySpend float64
 	return m.totalTokens, m.runCostUSD, m.sessionCostUSD, m.dailySpendUSD
 }
 
-// HasActiveModal reports whether a Tier 1, Tier 2, or /connect modal is currently awaiting user input.
+// HasActiveModal reports whether any interactive modal (Tier 1, Tier 2, /connect, /model, /settings) is open.
 func (m Model) HasActiveModal() bool {
-	return m.tier1Modal != nil || m.tier2Modal != nil || m.connectModal != nil
+	return m.tier1Modal != nil || m.tier2Modal != nil || m.connectModal != nil || m.modelModal != nil || m.settingsModal != nil
 }
 
 // HasConnectModal reports whether the interactive /connect switcher modal is open.
 func (m Model) HasConnectModal() bool {
 	return m.connectModal != nil
+}
+
+// HasModelModal reports whether the interactive /model picker modal is open.
+func (m Model) HasModelModal() bool {
+	return m.modelModal != nil
+}
+
+// HasSettingsModal reports whether the interactive /settings modal is open.
+func (m Model) HasSettingsModal() bool {
+	return m.settingsModal != nil
 }
 
 // ActiveProvider returns the currently active provider ID and model shown in the TUI.
@@ -296,8 +346,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.connectModal = &updated
 			return m, cmd
 		}
+		if m.modelModal != nil {
+			updated, cmd := m.modelModal.Update(msg)
+			m.modelModal = &updated
+			return m, cmd
+		}
+		if m.settingsModal != nil {
+			updated, cmd := m.settingsModal.Update(msg)
+			m.settingsModal = &updated
+			return m, cmd
+		}
 
 		switch msg.Type {
+
+		case tea.KeyTab:
+			if matches := FilterSlashCommands(m.input.Value()); len(matches) > 0 {
+				m.input.SetValue(matches[0].Name + " ")
+				m.input.CursorEnd()
+				return m, nil
+			}
+			return m, nil
 
 		case tea.KeyCtrlB:
 			m.bannerUserCollapsed = !m.bannerUserCollapsed
@@ -332,10 +400,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.input.SetValue("")
 			m.lastErr = ""
 
-			// Handle TUI slash command: /connect [provider_id]
-			if prompt == "/connect" || strings.HasPrefix(prompt, "/connect ") {
-				arg := strings.TrimSpace(strings.TrimPrefix(prompt, "/connect"))
-				return m.handleConnectCommand(arg)
+			// Handle internal TUI slash commands (/help, /model, /tier, /connect, /usage, /settings, /status, /new, /sessions, /clear, /update, /quit)
+			if strings.HasPrefix(prompt, "/") {
+				return m.handleSlashCommand(prompt)
 			}
 
 			m.spendWarning = ""
@@ -355,7 +422,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			ctx, cancel := context.WithCancel(context.Background())
 			m.streamCancel = cancel
 			attachments := ExtractLocalAttachments(prompt)
-			return m, startRunCmd(ctx, m.api, m.sessionID, prompt, attachments)
+			return m, startRunCmd(ctx, m.api, m.sessionID, prompt, attachments, m.tierPreference)
 		}
 
 		var cmd tea.Cmd
@@ -434,17 +501,189 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.connectModal = nil
 		return m, m.applyConnectSelectionCmd(msg)
 
+	case ModelModalCancelledMsg:
+		m.modelModal = nil
+		m.refreshViewport()
+		return m, nil
+
+	case ModelModalCompletedMsg:
+		m.modelModal = nil
+		return m, m.applyModelUpdateCmd(msg.FastModel, msg.ReasoningModel)
+
+	case SettingsCancelledMsg:
+		m.settingsModal = nil
+		m.refreshViewport()
+		return m, nil
+
+	case SettingsSavedMsg:
+		m.settingsModal = nil
+		return m, m.applySettingsCmd(msg)
+
+	case settingsAppliedMsg:
+		if msg.err != nil {
+			m.lastErr = fmt.Sprintf("Failed to save settings: %v", msg.err)
+		} else {
+			m.dailyCapUSD = msg.saved.DailyCapUSD
+			m.monthlyCapUSD = msg.saved.MonthlyCapUSD
+			m.tierPreference = msg.saved.DefaultTier
+			m.autoUpdate = msg.saved.AutoUpdate
+			if m.noIcons != msg.saved.NoIcons {
+				m.applyThemePreference(msg.saved.NoIcons)
+			}
+			m.entries = append(m.entries, ChatEntry{
+				Role: "system",
+				Content: fmt.Sprintf(
+					"Settings saved (daily cap $%.2f, monthly cap $%.2f, tier %s, auto-update %v).",
+					m.dailyCapUSD, m.monthlyCapUSD, m.tierPreference, m.autoUpdate,
+				),
+			})
+		}
+		m.refreshViewport()
+		return m, nil
+
 	case connectSyncResultMsg:
 		if msg.err != nil {
 			m.lastErr = fmt.Sprintf("Provider switch failed: %v", msg.err)
 		} else {
 			m.provider = msg.providerID
-			m.activeModel = msg.fastModel
-			m.activeTier = "tier_fast"
+			m.fastModel = msg.fastModel
+			m.reasoningModel = msg.reasoningModel
+			if m.tierPreference == "tier_reasoning" {
+				m.activeModel = msg.reasoningModel
+				m.activeTier = "tier_reasoning"
+			} else {
+				m.activeModel = msg.fastModel
+				m.activeTier = "tier_fast"
+			}
 			m.entries = append(m.entries, ChatEntry{
 				Role:    "system",
 				Content: fmt.Sprintf("Connected provider %s (fast: %s, reasoning: %s).", msg.providerID, msg.fastModel, msg.reasoningModel),
 			})
+		}
+		m.refreshViewport()
+		return m, nil
+
+	case usageReportMsg:
+		if msg.err != nil {
+			m.lastErr = fmt.Sprintf("Usage query failed: %v", msg.err)
+		} else {
+			if msg.health != nil {
+				m.dailySpendUSD = msg.health.Spend.DailySpendUSD
+				m.dailyCapUSD = msg.health.Spend.DailyCapUSD
+				m.monthlySpendUSD = msg.health.Spend.MonthlySpendUSD
+				m.monthlyCapUSD = msg.health.Spend.MonthlyCapUSD
+			}
+			m.entries = append(m.entries, ChatEntry{
+				Role:    "assistant",
+				Content: m.renderUsageMarkdown(msg.health, msg.session),
+			})
+		}
+		m.refreshViewport()
+		return m, nil
+
+	case statusReportMsg:
+		if msg.err != nil {
+			m.lastErr = fmt.Sprintf("Status query failed: %v", msg.err)
+		} else if msg.health != nil {
+			h := msg.health
+			m.entries = append(m.entries, ChatEntry{
+				Role: "system",
+				Content: fmt.Sprintf(
+					"CLI v%s | Daemon: %s (PID %d, uptime %ds, active runs %d, db_ok=%v) | Provider: %s (%s / %s)",
+					version.Version, h.Status, h.PID, h.UptimeSec, h.ActiveRuns, h.DBOK,
+					h.Provider, h.Models.TierFast, h.Models.TierReasoning,
+				),
+			})
+		}
+		m.refreshViewport()
+		return m, nil
+
+	case newSessionResultMsg:
+		if msg.err != nil {
+			m.lastErr = fmt.Sprintf("Create session failed: %v", msg.err)
+		} else if msg.session != nil {
+			m.sessionID = msg.session.SessionID
+			m.sessionCostUSD = 0
+			m.entries = []ChatEntry{{
+				Role:    "system",
+				Content: fmt.Sprintf("Started new session %s (%s).", msg.session.SessionID, msg.session.Title),
+			}}
+		}
+		m.refreshViewport()
+		return m, nil
+
+	case sessionsListResultMsg:
+		if msg.err != nil {
+			m.lastErr = fmt.Sprintf("List sessions failed: %v", msg.err)
+		} else {
+			var b strings.Builder
+			b.WriteString("### Recent Sessions\n\n| Session ID | Title | Cost |\n| :--- | :--- | ---: |\n")
+			for _, s := range msg.sessions {
+				marker := ""
+				if s.SessionID == m.sessionID {
+					marker = " (active)"
+				}
+				b.WriteString(fmt.Sprintf("| `%s`%s | %s | $%.4f |\n", s.SessionID, marker, s.Title, s.TotalCostUSD))
+			}
+			b.WriteString("\nUse `/session <session_id>` to switch.")
+			m.entries = append(m.entries, ChatEntry{Role: "assistant", Content: b.String()})
+		}
+		m.refreshViewport()
+		return m, nil
+
+	case switchSessionResultMsg:
+		if msg.err != nil {
+			m.lastErr = fmt.Sprintf("Switch session failed: %v", msg.err)
+		} else if msg.detail != nil {
+			m.sessionID = msg.detail.SessionID
+			m.sessionCostUSD = msg.detail.TotalCostUSD
+			m.entries = nil
+			for _, rec := range msg.detail.Messages {
+				m.entries = append(m.entries, ChatEntry{Role: rec.Role, Content: rec.Content})
+			}
+			m.entries = append(m.entries, ChatEntry{
+				Role:    "system",
+				Content: fmt.Sprintf("Switched to session %s (%s).", msg.detail.SessionID, msg.detail.Title),
+			})
+		}
+		m.refreshViewport()
+		return m, nil
+
+	case updateCheckResultMsg:
+		if msg.err != nil {
+			if !msg.startup {
+				m.lastErr = fmt.Sprintf("Update check failed: %v", msg.err)
+				m.refreshViewport()
+			}
+			return m, nil
+		}
+		if msg.info != nil && msg.info.UpdateAvailable {
+			m.entries = append(m.entries, ChatEntry{
+				Role: "system",
+				Content: fmt.Sprintf(
+					"Update available: v%s -> v%s (run '/update' or 'bizagent --update' to upgrade).",
+					msg.info.CurrentVersion, msg.info.LatestVersion,
+				),
+			})
+			m.refreshViewport()
+		} else if !msg.startup && msg.info != nil {
+			m.entries = append(m.entries, ChatEntry{
+				Role:    "system",
+				Content: fmt.Sprintf("bizagent is up to date (v%s).", msg.info.CurrentVersion),
+			})
+			m.refreshViewport()
+		}
+		return m, nil
+
+	case updateApplyResultMsg:
+		if msg.err != nil {
+			m.lastErr = fmt.Sprintf("Self-update failed: %v", msg.err)
+		} else if msg.result != nil {
+			note := msg.result.Message
+			if msg.result.Updated {
+				note += " Restart bizagent to run the new version."
+			}
+			m.entries = append(m.entries, ChatEntry{Role: "system", Content: note})
 		}
 		m.refreshViewport()
 		return m, nil
@@ -458,6 +697,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.connectModal != nil {
 		updated, cmd := m.connectModal.Update(msg)
 		m.connectModal = &updated
+		return m, cmd
+	}
+	if m.modelModal != nil {
+		updated, cmd := m.modelModal.Update(msg)
+		m.modelModal = &updated
+		return m, cmd
+	}
+	if m.settingsModal != nil {
+		updated, cmd := m.settingsModal.Update(msg)
+		m.settingsModal = &updated
 		return m, cmd
 	}
 
@@ -655,7 +904,7 @@ func (m *Model) relayout() {
 
 func (m *Model) refreshViewport() {
 	if len(m.entries) == 0 {
-		m.viewport.SetContent("Welcome to bizagent. Type a prompt (e.g. 'Summarize ./bank.csv') or '/connect' to switch AI providers.")
+		m.viewport.SetContent("Welcome to bizagent. Type a prompt (e.g. 'Summarize ./bank.csv') or '/help' for internal commands (/model, /usage, /settings, /connect, /update).")
 		return
 	}
 
@@ -703,6 +952,10 @@ func (m Model) View() string {
 		bottomPanel = m.tier1Modal.View(m.width)
 	} else if m.connectModal != nil {
 		bottomPanel = m.connectModal.View(m.width)
+	} else if m.modelModal != nil {
+		bottomPanel = m.modelModal.View(m.width)
+	} else if m.settingsModal != nil {
+		bottomPanel = m.settingsModal.View(m.width)
 	}
 	status := m.theme.StatusBar.Width(maxInt(26, m.width)).Render(m.renderStatusBar())
 
@@ -712,6 +965,11 @@ func (m Model) View() string {
 	}
 	if m.spendAlert != nil {
 		parts = append(parts, m.renderSpendAlertBanner(boxWidth))
+	}
+	if !m.HasActiveModal() {
+		if hint := m.renderSlashSuggestions(boxWidth); hint != "" {
+			parts = append(parts, hint)
+		}
 	}
 	parts = append(parts, bottomPanel, status)
 	return strings.Join(parts, "\n")
@@ -778,13 +1036,17 @@ func startRunCmd(
 	api DaemonAPI,
 	sessionID, prompt string,
 	attachments []string,
+	tierPreference string,
 ) tea.Cmd {
+	if strings.TrimSpace(tierPreference) == "" {
+		tierPreference = "auto"
+	}
 	return func() tea.Msg {
 		runResp, err := api.StartRun(ctx, sessionID, client.CreateRunRequest{
 			Prompt:         prompt,
 			Attachments:    attachments,
 			Headless:       false,
-			TierPreference: "auto",
+			TierPreference: tierPreference,
 		})
 		if err != nil {
 			return runErrMsg{err: err}

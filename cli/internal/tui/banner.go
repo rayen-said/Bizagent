@@ -50,6 +50,6 @@ func RenderBanner(width, height int, userCollapsed bool, provider, model string)
 	b.WriteString(asciiLogo)
 	b.WriteString("\n  ")
 	b.WriteString(meta)
-	b.WriteString("  |  /connect: provider  |  Ctrl+B: banner  |  Esc: cancel  |  Ctrl+C: quit")
+	b.WriteString("  |  /help: commands  |  /model  |  /connect  |  Ctrl+B: banner  |  Ctrl+C: quit")
 	return b.String()
 }

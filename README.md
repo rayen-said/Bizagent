@@ -48,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/rayen-said/Bizagent/main/scripts/in
 ### Windows — PowerShell (`irm`)
 
 ```powershell
-irm https://raw.githubusercontent.com/rayen-said/Bizagent/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/rayen-said/Bizagent/main/scripts/script.ps1 | iex
 ```
 
 ### Prebuilt Release Archives (macOS / Linux / Windows)
@@ -98,6 +98,8 @@ Add `~/.bizagent/bin` to your `PATH`, then verify with `bizagent --version`.
 | :--- | :--- | :--- |
 | `--home <dir>` | `BIZAGENT_HOME` | Override data/config directory (default `~/.bizagent`) |
 | `--no-icons` | `BIZAGENT_NO_ICONS=1` | Use strict 7-bit ASCII icons, borders, and Markdown rendering |
+| `--update` | `BIZAGENT_UPDATE_REPO` | Automatically download, SHA-256-verify, and install the latest release |
+| `--check-update` | `BIZAGENT_NO_UPDATE_CHECK=1` | Check whether a newer GitHub Release is available |
 | `--version` | — | Print `bizagent` CLI version |
 | `--help` | — | Show help for any command or subcommand |
 
@@ -141,6 +143,22 @@ bizagent tui --session ses_0123456789abcdef
 # Run in pure 7-bit ASCII mode for minimal SSH terminals
 bizagent tui --no-icons
 ```
+
+**Internal TUI Slash Commands** (type `/` for live autocomplete, press `Tab` to complete):
+
+| Command | Description |
+| :--- | :--- |
+| `/help` | Show all internal TUI commands and shortcuts |
+| `/model [fast\|reasoning] [<id>]` | Open live model picker or switch fast/reasoning model immediately |
+| `/tier [auto\|fast\|reasoning]` | View or set default model tier routing |
+| `/connect [provider_id]` | Open universal `models.dev` provider switcher or quick-switch providers |
+| `/usage` | Show token usage, context %, session cost, and daily/monthly spend vs caps |
+| `/settings [show\|daily-cap\|monthly-cap\|tier\|icons\|auto-update]` | Open interactive settings editor or update spend caps & preferences live |
+| `/status` | Show CLI version and live local daemon health |
+| `/new [title]`, `/sessions`, `/session <id>` | Create, list, and switch chat sessions |
+| `/clear` | Clear visible chat history |
+| `/update [--check]` | Check for or install the latest GitHub Release |
+| `/quit` | Exit the TUI cleanly (daemon keeps running) |
 
 **TUI Keybindings:**
 
@@ -192,6 +210,30 @@ bizagent daemon status --json
 # Gracefully stop the local daemon (add --force to interrupt active runs)
 bizagent daemon stop
 bizagent daemon stop --force --timeout 5s
+```
+
+### 5. Models, Usage, Settings & Automatic Updates
+
+```bash
+# Check for or install the latest GitHub Release (SHA-256 verified)
+bizagent --update
+bizagent update --check
+bizagent update --version v0.3.0
+
+# Inspect or switch active models without re-running onboarding
+bizagent model
+bizagent model list
+bizagent model set --fast llama-3.1-8b-instant --reasoning llama-3.3-70b-versatile
+
+# Check BYOK spend & caps from the terminal
+bizagent usage
+bizagent usage --json
+
+# View or modify local settings (never exposes API keys)
+bizagent settings show
+bizagent settings set daily-cap 10.00
+bizagent settings set tier reasoning
+bizagent settings set auto-update on
 ```
 
 ---

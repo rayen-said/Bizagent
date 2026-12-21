@@ -102,11 +102,15 @@ func newRunCmd(rootOpts *RootOptions) *cobra.Command {
 			allAttachments := append([]string{}, attachments...)
 			allAttachments = append(allAttachments, tui.ExtractLocalAttachments(prompt)...)
 
+			effectiveTier := tier
+			if !cmd.Flags().Changed("tier") && cfg.DefaultTier != "" {
+				effectiveTier = cfg.DefaultTier
+			}
 			runResp, err := c.StartRun(ctx, sid, client.CreateRunRequest{
 				Prompt:         prompt,
 				Attachments:    allAttachments,
 				Headless:       headless,
-				TierPreference: tier,
+				TierPreference: effectiveTier,
 			})
 			if err != nil {
 				return err

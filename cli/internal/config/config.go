@@ -200,6 +200,9 @@ type Config struct {
 	Providers      map[string]ProviderConfig `json:"providers"`
 	DailyCapUSD    float64                   `json:"daily_cap_usd"`
 	MonthlyCapUSD  float64                   `json:"monthly_cap_usd"`
+	DefaultTier    string                    `json:"default_tier,omitempty"`
+	AutoUpdate     *bool                     `json:"auto_update,omitempty"`
+	NoIcons        bool                      `json:"no_icons,omitempty"`
 
 	// Convenience in-memory fields mirrored from Providers[ActiveProvider] for callers.
 	// Excluded from JSON so config.json stays strictly in the universal schema.
@@ -208,6 +211,34 @@ type Config struct {
 	BaseURL            string `json:"-"`
 	TierFastModel      string `json:"-"`
 	TierReasoningModel string `json:"-"`
+}
+
+// NormalizeTier validates and normalizes user tier input ("auto", "fast"/"tier_fast", "reasoning"/"tier_reasoning").
+func NormalizeTier(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "auto":
+		return "auto", nil
+	case "fast", "tier_fast":
+		return "tier_fast", nil
+	case "reasoning", "tier_reasoning":
+		return "tier_reasoning", nil
+	default:
+		return "", fmt.Errorf("invalid tier %q (supported: auto, tier_fast, tier_reasoning)", raw)
+	}
+}
+
+// AutoUpdateEnabled reports whether automatic background update checks are enabled (default true).
+func (c *Config) AutoUpdateEnabled() bool {
+	if c == nil || c.AutoUpdate == nil {
+		return true
+	}
+	return *c.AutoUpdate
+}
+
+// SetAutoUpdate explicitly sets the automatic update check preference.
+func (c *Config) SetAutoUpdate(enabled bool) {
+	v := enabled
+	c.AutoUpdate = &v
 }
 
 // UpsertProvider adds or updates a provider entry in c.Providers and optionally activates it.
@@ -369,6 +400,13 @@ func (c *Config) Normalize() error {
 	if c.MonthlyCapUSD <= 0 {
 		c.MonthlyCapUSD = DefaultMonthlyCapUSD
 	}
+	if strings.TrimSpace(c.DefaultTier) != "" {
+		if normTier, err := NormalizeTier(c.DefaultTier); err == nil {
+			c.DefaultTier = normTier
+		} else {
+			c.DefaultTier = "auto"
+		}
+	}
 	c.syncActiveFields()
 	return nil
 }
@@ -414,14 +452,17 @@ func Save(homeDir string, cfg Config) error {
 
 // rawDiskConfig decodes both the universal schema (active_provider + providers map) and legacy single-provider files.
 type rawDiskConfig struct {
-	ActiveProvider     string                    `json:"active_provider"`
-	Providers          map[string]ProviderConfig `json:"providers"`
-	DailyCapUSD        float64                   `json:"daily_cap_usd"`
-	MonthlyCapUSD      float64                   `json:"monthly_cap_usd"`
-	LegacyProvider     string                    `json:"provider"`
-	LegacyBaseURL      string                    `json:"base_url"`
-	LegacyFastModel    string                    `json:"tier_fast_model"`
-	LegacyReasonModel  string                    `json:"tier_reasoning_model"`
+	ActiveProvider    string                    `json:"active_provider"`
+	Providers         map[string]ProviderConfig `json:"providers"`
+	DailyCapUSD       float64                   `json:"daily_cap_usd"`
+	MonthlyCapUSD     float64                   `json:"monthly_cap_usd"`
+	DefaultTier       string                    `json:"default_tier"`
+	AutoUpdate        *bool                     `json:"auto_update"`
+	NoIcons           bool                      `json:"no_icons"`
+	LegacyProvider    string                    `json:"provider"`
+	LegacyBaseURL     string                    `json:"base_url"`
+	LegacyFastModel   string                    `json:"tier_fast_model"`
+	LegacyReasonModel string                    `json:"tier_reasoning_model"`
 }
 
 // Load reads <homeDir>/config.json (transparently migrating legacy single-provider schemas).
@@ -439,6 +480,9 @@ func Load(homeDir string) (*Config, error) {
 		Providers:      disk.Providers,
 		DailyCapUSD:    disk.DailyCapUSD,
 		MonthlyCapUSD:  disk.MonthlyCapUSD,
+		DefaultTier:    disk.DefaultTier,
+		AutoUpdate:     disk.AutoUpdate,
+		NoIcons:        disk.NoIcons,
 	}
 	if cfg.ActiveProvider == "" && strings.TrimSpace(disk.LegacyProvider) != "" {
 		cfg.Provider = disk.LegacyProvider

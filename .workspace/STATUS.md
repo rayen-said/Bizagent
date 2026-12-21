@@ -2,7 +2,7 @@
 > Last Updated: 2026-12-21
 
 ## Current Phase
-- **Active Milestone:** All Milestones Complete (Phases 0–4 + Milestone 6 Universal BYOK Delivered)
+- **Active Milestone:** All Milestones Complete (Phases 0–4 + Milestones 6–7 Delivered)
 - **Health:** Complete (Ready for Production / Release)
 
 ## Done
@@ -12,9 +12,10 @@
 - [x] **Milestone 4 (Phase 3, `A3.1`–`A3.3`, `B3.1`–`B3.5`):** Dynamic hot-reloading `profile.md`, SQLite FTS5 `SKILL.md` playbooks (`skills/`), 70% context compaction, automatic `tier_fast`/`tier_reasoning` routing, OS-detached daemon lifecycle, headless cron JSON/stdin mode, TUI `--resume` run re-attach + Phase 3 E2E acceptance
 - [x] **Milestone 5 (Phase 4, `P4.1`–`P4.4`):** Hardened fail-closed Docker Python sandbox (`sandbox.py`, `Dockerfile.sandbox`), pre-call expensive-call estimation + strict projected BYOK spend cutoffs + pinned Go TUI warning/cutoff banners, GoReleaser v2 (`.goreleaser.yaml`, packaged across all 6 OS/arch targets in `dist/` with `checksums.txt`) + `scripts/install.ps1` / `scripts/install.sh` + `README.md`, and Charm VHS `.tape` + rendered `.gif` demos (`demos/`) — **50/50 `pytest` & 25/25 `go test` passing**
 - [x] **Milestone 6 (Universal BYOK & Live Model Discovery, `6.1`–`6.5`):** `models.dev` 24h-cached provider registry + offline fallback (`cli/internal/providers/registry.go`), live `/models` discovery (`discover.go`), universal `active_provider` + `providers` `config.json` & `provider:<id>` OS keyring schema (`cli/internal/config/`), upgraded `bizagent init` wizard (`cli/internal/tui/init.go`, `cli/internal/onboard/`) & TUI `/connect` hot-switcher (`cli/internal/tui/connect_modal.go`), and PydanticAI `OpenAICompatibleProvider` runtime (`agent/bizagent/router.py`, `server.py`) — **52/52 `pytest` & 31/31 `go test` passing**
+- [x] **Milestone 7 (Internal TUI/CLI Commands & Automatic Self-Updater, `7.1`–`7.4`):** SHA-256-verified GitHub Releases self-updater (`cli/internal/updater/`, `bizagent update`, `bizagent --update`, `--check-update`, 24h background TUI check), internal TUI slash commands (`/help`, `/model`, `/tier`, `/connect`, `/usage`, `/settings`, `/status`, `/new`, `/sessions`, `/session`, `/clear`, `/update`, `/quit`) with live `/` autocomplete & interactive `/model` + `/settings` modals, and matching CLI subcommands (`model`, `usage`, `settings`) — **52/52 `pytest` & 38/38 `go test` passing**
 
 ## In Progress / Next Up
-- None — Milestones 1–6 are complete and verified.
+- None — Milestones 1–7 are complete and verified.
 
 ## Blockers & Open Questions
 - **Optional External Host Binaries (Local Environment Only):** Docker Desktop engine is currently stopped on this host (live container runs require starting Docker Desktop; sandbox unit/HITL tests pass with mocked runner and fail-closed verification). GoReleaser (`v2.20.6`) and Charm VHS (`v2.0.1`) are installed and verified locally (`dist/` cross-platform release archives + `checksums.txt` and `demos/*.gif` generated).
@@ -36,3 +37,4 @@
 | 2026-12-20 | Authored step-by-step release guide (`docs/RELEASE_GUIDE.md`) | Documented single-binary Go install, OS keyring `init`, `/v1/health` background daemon auto-start (`uvx`/Docker/bundled binary), PyPI/GHCR/GoReleaser + Homebrew/Scoop/WinGet publishing, and CI workflow |
 | 2026-12-21 | Added Milestone 6 from `agy_implementation_spec_universal_byok_provider_support.md` | Expanding BYOK support beyond 4 hardcoded providers to universal `models.dev` registry, live `/models` discovery, `provider:<id>` keyring, `/connect` TUI command, and `OpenAICompatibleProvider` runtime |
 | 2026-12-21 | Added standalone `uvx` daemon launch fallback (`cli/internal/daemon/manager.go`) | Fixed standalone `bizagent init` / `tui` / `daemon` failing outside the repo when `agent/` is absent; falls back to `uvx --from bizagent-daemon>=0.2.0 bizagent-daemon` with a 90s cold-start timeout and aligned CLI version to `0.2.0` |
+| 2026-12-21 | Completed Milestone 7: internal TUI/CLI commands & automatic self-updater | Added `/help`, `/model`, `/tier`, `/usage`, `/settings`, `/status`, `/new`, `/sessions`, `/clear`, `/update`, `/quit` in TUI with live `/` autocomplete & modals, plus `bizagent update` / `--update` (SHA-256 verified), `model`, `usage`, and `settings` CLI commands |

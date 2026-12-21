@@ -74,3 +74,12 @@
 3. [x] **Step 6.3:** Implement `cli/internal/providers` (`registry.go` `models.dev` 24h cache + offline fallback, `discover.go` live `/models` discovery across OpenAI-compatible/Anthropic/Google) (`cli/internal/providers/`)
 4. [x] **Step 6.4:** Upgrade `bizagent init` wizard (`cli/internal/tui/init.go`, `cli/internal/onboard/`) with live discovery spinner and add TUI `/connect` provider/model hot-switcher (`cli/internal/tui/connect_modal.go`, `cli/internal/tui/model.go`)
 5. [x] **Step 6.5:** Verify full Go & Python test suites, run universal provider CLI/TUI smoke test, and finalize `.workspace/` sync (`cli/`, `agent/`, `docs/api_contract.md`)
+
+## Milestone 7: Internal TUI/CLI Commands & Automatic Self-Updater
+**Goal:** Add rich internal TUI slash commands (`/help`, `/model`, `/tier`, `/usage`, `/settings`, `/status`, `/new`, `/sessions`, `/clear`, `/update`, `/quit`), matching Cobra CLI subcommands (`update`, `--update`, `model`, `usage`, `settings`), and SHA-256-verified GitHub Releases self-updating with 24h background update checks.
+**Acceptance Criteria:** `cli/internal/updater` verifies SemVer comparison, SHA-256 checksums, tampered-archive rejection, and atomic binary swap (`.zip` & `.tar.gz`); TUI slash commands and modals hot-swap daemon credentials without restart; `go test -v -count=1 ./...` and `uv run pytest -v` pass.
+
+1. [x] **Step 7.1:** Add persistent `default_tier`, `auto_update`, and `no_icons` config preferences (`cli/internal/config/`)
+2. [x] **Step 7.2:** Implement GitHub Releases SHA-256-verified self-updater & 24h cached update check (`cli/internal/updater/`)
+3. [x] **Step 7.3:** Implement internal TUI slash commands, live `/` autocomplete, `/model` modal, and `/settings` modal (`cli/internal/tui/`)
+4. [x] **Step 7.4:** Add `bizagent update` / `--update`, `bizagent model`, `bizagent usage`, and `bizagent settings` CLI commands, update `README.md`, and verify full test suites (`cli/`, `README.md`)
