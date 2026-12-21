@@ -160,9 +160,17 @@ func EnsureRunning(ctx context.Context, opts EnsureOptions) (*LaunchResult, erro
 	// Clean up stale daemon.json left behind by a crashed previous daemon before spawning.
 	_ = os.Remove(client.DescriptorPath(opts.HomeDir))
 
-	agentDir, err := FindAgentDir(opts.AgentDir)
-	if err != nil {
-		return nil, err
+	var agentDir string
+	if strings.TrimSpace(opts.AgentDir) != "" || strings.TrimSpace(os.Getenv("BIZAGENT_AGENT_DIR")) != "" {
+		found, err := FindAgentDir(opts.AgentDir)
+		if err != nil {
+			return nil, err
+		}
+		agentDir = found
+	} else {
+		if found, err := FindAgentDir(""); err == nil {
+			agentDir = found
+		}
 	}
 
 	args := []string{"--home", opts.HomeDir}
@@ -179,11 +187,15 @@ func EnsureRunning(ctx context.Context, opts EnsureOptions) (*LaunchResult, erro
 		args = append(args, "--transport", "tcp", "--host", "127.0.0.1", "--port", fmt.Sprintf("%d", opts.Port))
 	}
 
-	cmd, err := buildDaemonCommand(agentDir, args)
+	cmd, isUVX, err := ResolveDaemonCommand(opts.HomeDir, agentDir, args)
 	if err != nil {
 		return nil, err
 	}
-	cmd.Dir = agentDir
+	if agentDir != "" {
+		cmd.Dir = agentDir
+	} else if wsDir != "" {
+		cmd.Dir = wsDir
+	}
 	cmd.Env = append(os.Environ(), opts.ExtraEnv...)
 	configureDetached(cmd)
 
@@ -211,6 +223,9 @@ func EnsureRunning(ctx context.Context, opts EnsureOptions) (*LaunchResult, erro
 	if timeout <= 0 {
 		timeout = 12 * time.Second
 	}
+	if isUVX && timeout < 90*time.Second {
+		timeout = 90 * time.Second
+	}
 	deadline := time.Now().Add(timeout)
 
 	for time.Now().Before(deadline) {
@@ -234,36 +249,120 @@ func EnsureRunning(ctx context.Context, opts EnsureOptions) (*LaunchResult, erro
 	return nil, fmt.Errorf("timed out waiting for local daemon to become healthy (see %s)", filepath.Join(opts.HomeDir, "daemon.log"))
 }
 
-func buildDaemonCommand(agentDir string, daemonArgs []string) (*exec.Cmd, error) {
-	var venvBin string
-	if runtime.GOOS == "windows" {
-		venvBin = filepath.Join(agentDir, ".venv", "Scripts", "bizagent-daemon.exe")
-	} else {
-		venvBin = filepath.Join(agentDir, ".venv", "bin", "bizagent-daemon")
+// DefaultDaemonPackageSpec returns the PyPI requirement passed to `uvx --from` for standalone installs.
+func DefaultDaemonPackageSpec() string {
+	if pkg := strings.TrimSpace(os.Getenv("BIZAGENT_DAEMON_PACKAGE")); pkg != "" {
+		return pkg
 	}
-	if _, err := os.Stat(venvBin); err == nil {
-		return exec.Command(venvBin, daemonArgs...), nil
+	return "bizagent-daemon>=0.2.0"
+}
+
+// ResolveDaemonCommand selects the best daemon executable:
+// 1) Explicit BIZAGENT_DAEMON_BIN override
+// 2) Local monorepo agent/.venv or `uv run --directory <agentDir>` when agentDir is present
+// 3) Standalone fallback: sibling native binary -> `uvx --from bizagent-daemon>=0.2.0 bizagent-daemon` -> `uv tool run` -> `bizagent-daemon` on PATH
+func ResolveDaemonCommand(homeDir, agentDir string, daemonArgs []string) (*exec.Cmd, bool, error) {
+	if bin := strings.TrimSpace(os.Getenv("BIZAGENT_DAEMON_BIN")); bin != "" {
+		return exec.Command(bin, daemonArgs...), false, nil
 	}
 
-	uvPath, err := exec.LookPath("uv")
-	if err != nil {
-		if home, hErr := os.UserHomeDir(); hErr == nil {
-			candidate := filepath.Join(home, ".local", "bin", "uv")
-			if runtime.GOOS == "windows" {
-				candidate += ".exe"
+	if strings.TrimSpace(agentDir) != "" {
+		var venvBin string
+		if runtime.GOOS == "windows" {
+			venvBin = filepath.Join(agentDir, ".venv", "Scripts", "bizagent-daemon.exe")
+		} else {
+			venvBin = filepath.Join(agentDir, ".venv", "bin", "bizagent-daemon")
+		}
+		if _, err := os.Stat(venvBin); err == nil {
+			return exec.Command(venvBin, daemonArgs...), false, nil
+		}
+
+		if uvPath, err := lookPathWithUserLocal("uv"); err == nil {
+			args := append([]string{"run", "--directory", agentDir, "bizagent-daemon"}, daemonArgs...)
+			return exec.Command(uvPath, args...), false, nil
+		}
+		return nil, false, errors.New("could not find agent/.venv bizagent-daemon binary or uv on PATH")
+	}
+
+	// Standalone binary mode (no local agent/ folder):
+	// Check for a sibling native frozen daemon binary (Windows .exe; POSIX only if explicitly preferred).
+	if exe, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exe)
+		if runtime.GOOS == "windows" {
+			sibling := filepath.Join(exeDir, "bizagent-daemon.exe")
+			if info, sErr := os.Stat(sibling); sErr == nil && !info.IsDir() {
+				return exec.Command(sibling, daemonArgs...), false, nil
 			}
-			if _, sErr := os.Stat(candidate); sErr == nil {
-				uvPath = candidate
-				err = nil
+		} else if strings.TrimSpace(os.Getenv("BIZAGENT_PREFER_SIBLING_DAEMON")) == "1" {
+			sibling := filepath.Join(exeDir, "bizagent-daemon")
+			if info, sErr := os.Stat(sibling); sErr == nil && !info.IsDir() {
+				return exec.Command(sibling, daemonArgs...), false, nil
 			}
 		}
 	}
-	if err != nil {
-		return nil, errors.New("could not find agent/.venv bizagent-daemon binary or uv on PATH")
+
+	pkg := DefaultDaemonPackageSpec()
+	if uvxPath, err := lookPathWithUserLocal("uvx"); err == nil {
+		args := append([]string{"--from", pkg, "bizagent-daemon"}, daemonArgs...)
+		return exec.Command(uvxPath, args...), true, nil
+	}
+	if uvPath, err := lookPathWithUserLocal("uv"); err == nil {
+		args := append([]string{"tool", "run", "--from", pkg, "bizagent-daemon"}, daemonArgs...)
+		return exec.Command(uvPath, args...), true, nil
 	}
 
-	args := append([]string{"run", "--directory", agentDir, "bizagent-daemon"}, daemonArgs...)
-	return exec.Command(uvPath, args...), nil
+	// Last-resort fallback: `bizagent-daemon` on PATH or under <homeDir>/bin
+	if daemonPath, err := exec.LookPath("bizagent-daemon"); err == nil {
+		return exec.Command(daemonPath, daemonArgs...), false, nil
+	}
+	if strings.TrimSpace(homeDir) != "" {
+		candidates := []string{filepath.Join(homeDir, "bin", "bizagent-daemon")}
+		if runtime.GOOS == "windows" {
+			candidates = []string{
+				filepath.Join(homeDir, "bin", "bizagent-daemon.exe"),
+				filepath.Join(homeDir, "bin", "bizagent-daemon.cmd"),
+			}
+		}
+		for _, c := range candidates {
+			if info, sErr := os.Stat(c); sErr == nil && !info.IsDir() {
+				return exec.Command(c, daemonArgs...), false, nil
+			}
+		}
+	}
+
+	return nil, false, errors.New("could not start local bizagent daemon: install 'uv' (https://docs.astral.sh/uv/) so bizagent can launch 'bizagent-daemon' via uvx, or set BIZAGENT_DAEMON_BIN")
+}
+
+func lookPathWithUserLocal(name string) (string, error) {
+	if p, err := exec.LookPath(name); err == nil {
+		return p, nil
+	}
+	binName := name
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(binName), ".exe") {
+		binName += ".exe"
+	}
+	candidates := []string{}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates,
+			filepath.Join(home, ".local", "bin", binName),
+			filepath.Join(home, ".cargo", "bin", binName),
+		)
+		if runtime.GOOS == "windows" {
+			candidates = append(candidates, filepath.Join(home, "scoop", "shims", binName))
+		}
+	}
+	if runtime.GOOS != "windows" {
+		candidates = append(candidates,
+			filepath.Join("/opt/homebrew/bin", binName),
+			filepath.Join("/usr/local/bin", binName),
+		)
+	}
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			return c, nil
+		}
+	}
+	return "", fmt.Errorf("%s not found on PATH", name)
 }
 
 // SyncCredentials retrieves the BYOK key from OS keyring and loads it into daemon memory.
