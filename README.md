@@ -39,36 +39,17 @@ Small businesses handle high-stakes operational tasks—bank reconciliations, in
 - **Companion Local Daemon (`agent/`):** Requires Python `3.11+` managed via [`uv`](https://docs.astral.sh/uv/) (automatically provisioned by the install scripts).
 - **Optional Docker Sandbox:** Only required if you want the agent to run dynamic Python scripts inside the hardened `run_python_sandbox` container.
 
-### macOS & Linux — Homebrew
+### macOS & Linux — Install Script (`curl`)
 
-```bash
-brew tap rayen-said/tap
-brew install bizagent
-
-# Upgrade later
-brew upgrade bizagent
+```sh
+curl -fsSL https://raw.githubusercontent.com/rayen-said/Bizagent/main/scripts/install.sh | sh
 ```
 
-### Windows — Scoop
+### Windows — PowerShell (`irm`)
 
 ```powershell
-scoop bucket add rayen-said https://github.com/rayen-said/scoop-bucket
-scoop install bizagent
-
-# Upgrade later
-scoop update bizagent
+irm https://raw.githubusercontent.com/rayen-said/Bizagent/main/scripts/install.ps1 | iex
 ```
-
-### Windows — WinGet
-
-```powershell
-winget install --id RayenSaid.BizAgent -e
-
-# Upgrade later
-winget upgrade --id RayenSaid.BizAgent -e
-```
-
-> **Note:** Until a tagged release is published to your Homebrew tap, Scoop bucket, or WinGet manifest, download the prebuilt archives from [GitHub Releases](https://github.com/rayen-said/Bizagent/releases) or install directly from source below.
 
 ### Prebuilt Release Archives (macOS / Linux / Windows)
 
