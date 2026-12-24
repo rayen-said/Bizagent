@@ -192,15 +192,29 @@ func TestDiscoverModelsOpenAICompatibleAnthropicGoogleAndErrors(t *testing.T) {
 		t.Fatalf("unexpected anthropic models: %+v", anthModels)
 	}
 
-	// 3) Google query param + models/ prefix stripping
+	// 3) Google query param + models/ prefix stripping + pagination + generateContent filter
 	var gotQueryKey string
+	var gotPageSize string
 	googSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1beta/models" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		gotQueryKey = r.URL.Query().Get("key")
-		_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-2.5-pro"},{"name":"models/gemini-2.5-flash"}]}`))
+		gotPageSize = r.URL.Query().Get("pageSize")
+		if r.URL.Query().Get("pageToken") == "" {
+			_, _ = w.Write([]byte(`{
+				"models": [
+					{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]},
+					{"name":"models/text-embedding-004","supportedGenerationMethods":["embedContent"]},
+					{"name":"models/imagen-3.0-generate-002","supportedGenerationMethods":["predict"]},
+					{"name":"models/gemini-2.5-flash-tts","supportedGenerationMethods":["generateContent"]}
+				],
+				"nextPageToken": "page2"
+			}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]}]}`))
 	}))
 	defer googSrv.Close()
 
@@ -212,11 +226,11 @@ func TestDiscoverModelsOpenAICompatibleAnthropicGoogleAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DiscoverModels google failed: %v", err)
 	}
-	if gotQueryKey != "AIza-test" {
-		t.Fatalf("expected key query param, got %q", gotQueryKey)
+	if gotQueryKey != "AIza-test" || gotPageSize != "1000" {
+		t.Fatalf("expected key=AIza-test and pageSize=1000, got key=%q pageSize=%q", gotQueryKey, gotPageSize)
 	}
 	if !reflect.DeepEqual(googModels, []string{"gemini-2.5-flash", "gemini-2.5-pro"}) {
-		t.Fatalf("unexpected google models: %+v", googModels)
+		t.Fatalf("unexpected filtered/paginated google models: %+v", googModels)
 	}
 
 	// 4) 401 Unauthorized -> IsAuthError(err) == true

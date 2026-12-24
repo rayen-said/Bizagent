@@ -664,7 +664,7 @@ func RunNonInteractive(ctx context.Context, opts Options) (*Result, error) {
 			baseURLPtr = &u
 		}
 		modelName := cfg.TierFastModel
-		testCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		testCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 		defer cancel()
 
 		testResp, err := c.TestProvider(testCtx, client.ProviderTestRequest{
@@ -684,12 +684,19 @@ func RunNonInteractive(ctx context.Context, opts Options) (*Result, error) {
 		res.ConnectionOK = testResp.OK
 		res.LatencyMS = testResp.LatencyMS
 		if testResp.Error != nil {
-			res.ConnectionError = *testResp.Error
+			res.ConnectionError = strings.TrimSpace(*testResp.Error)
 		}
 		if testResp.OK {
 			fmt.Fprintf(out, "Connection test succeeded (%s / %s, %dms).\n", testResp.Provider, testResp.Model, testResp.LatencyMS)
 		} else {
+			if res.ConnectionError == "" {
+				res.ConnectionError = fmt.Sprintf(
+					"probe timed out or returned an empty error for model %q (the model may be rate-limited, quota-restricted, or preview-gated)",
+					testResp.Model,
+				)
+			}
 			fmt.Fprintf(out, "Connection test failed (%s): %s\n", testResp.Provider, res.ConnectionError)
+			fmt.Fprintf(out, "Tip: Your configuration and OS keyring key were saved. Switch models anytime with `bizagent model set --fast <model_id>` or `/model` inside `bizagent tui`.\n")
 		}
 	}
 

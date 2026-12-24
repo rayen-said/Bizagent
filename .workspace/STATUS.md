@@ -1,5 +1,5 @@
 # Project Status & Brief
-> Last Updated: 2026-12-21
+> Last Updated: 2026-12-24
 
 ## Current Phase
 - **Active Milestone:** All Milestones Complete (Phases 0–4 + Milestones 6–7 Delivered)
@@ -38,3 +38,4 @@
 | 2026-12-21 | Added Milestone 6 from `agy_implementation_spec_universal_byok_provider_support.md` | Expanding BYOK support beyond 4 hardcoded providers to universal `models.dev` registry, live `/models` discovery, `provider:<id>` keyring, `/connect` TUI command, and `OpenAICompatibleProvider` runtime |
 | 2026-12-21 | Added standalone `uvx` daemon launch fallback (`cli/internal/daemon/manager.go`) | Fixed standalone `bizagent init` / `tui` / `daemon` failing outside the repo when `agent/` is absent; falls back to `uvx --from bizagent-daemon>=0.2.0 bizagent-daemon` with a 90s cold-start timeout and aligned CLI version to `0.2.0` |
 | 2026-12-21 | Completed Milestone 7: internal TUI/CLI commands & automatic self-updater | Added `/help`, `/model`, `/tier`, `/usage`, `/settings`, `/status`, `/new`, `/sessions`, `/clear`, `/update`, `/quit` in TUI with live `/` autocomplete & modals, plus `bizagent update` / `--update` (SHA-256 verified), `model`, `usage`, and `settings` CLI commands |
+| 2026-12-24 | Fixed blank Google connection test failure & added Google model filtering (`v0.3.1`) | Switched `test_provider_connection` to single-attempt direct `model_request` (`max_retries=0`, 25s timeout) with non-empty `TimeoutError` diagnostics, added Google `/v1beta/models` `pageSize=1000` pagination + `generateContent` filter, hardened CLI empty-error output, and added `uvx --upgrade-package` refresh on `bizagent update` |

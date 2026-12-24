@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -70,12 +73,13 @@ func runSelfUpdateCLI(ctx context.Context, opts updateCLIOptions) error {
 		return err
 	}
 
-	// If updated and an idle local daemon is running, stop it cleanly so the next launch starts the new daemon version.
+	// If updated and an idle local daemon is running, stop it cleanly and refresh uvx daemon cache.
 	if res.Updated {
 		st := daemon.Status(ctx, homeDir)
 		if st.Running && st.Health != nil && st.Health.ActiveRuns == 0 {
 			_ = daemon.StopAndWait(ctx, homeDir, false, 3*time.Second)
 		}
+		refreshUVXDaemonCache(ctx)
 	}
 
 	if opts.JSONOutput {
@@ -123,4 +127,28 @@ func newUpdateCmd(rootOpts *RootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&repo, "repo", "", "Override GitHub repository (default rayen-said/Bizagent)")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output update check/result as JSON")
 	return cmd
+}
+
+func refreshUVXDaemonCache(ctx context.Context) {
+	uvxPath, err := exec.LookPath("uvx")
+	if err != nil {
+		if home, hErr := os.UserHomeDir(); hErr == nil {
+			bin := "uvx"
+			if runtime.GOOS == "windows" {
+				bin = "uvx.exe"
+			}
+			candidate := filepath.Join(home, ".local", "bin", bin)
+			if _, sErr := os.Stat(candidate); sErr == nil {
+				uvxPath = candidate
+				err = nil
+			}
+		}
+	}
+	if err != nil {
+		return
+	}
+	rCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(rCtx, uvxPath, "--upgrade-package", "bizagent-daemon", "--from", daemon.DefaultDaemonPackageSpec(), "bizagent-daemon", "--help")
+	_ = cmd.Run()
 }

@@ -109,17 +109,7 @@ func DiscoverModelsWithClient(
 		if !strings.Contains(base, "/v1beta") && !strings.Contains(base, "/v1") {
 			endpoint = base + "/v1beta/models"
 		}
-		if key != "" {
-			sep := "?"
-			if strings.Contains(endpoint, "?") {
-				sep = "&"
-			}
-			endpoint += sep + "key=" + url.QueryEscape(key)
-		}
-		req, err = http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return nil, err
-		}
+		return discoverGoogleModels(reqCtx, httpClient, id, endpoint, key)
 
 	default:
 		base := strings.TrimRight(strings.TrimSpace(provider.BaseURL), "/")
@@ -176,6 +166,132 @@ func DiscoverModelsWithClient(
 		return nil, &UnsupportedDiscoveryError{ProviderID: id, Reason: "no models returned"}
 	}
 	return models, nil
+}
+
+func discoverGoogleModels(
+	ctx context.Context,
+	httpClient *http.Client,
+	providerID, baseEndpoint, apiKey string,
+) ([]string, error) {
+	seen := make(map[string]bool)
+	out := make([]string, 0)
+	pageToken := ""
+
+	for page := 0; page < 5; page++ {
+		parsedURL, err := url.Parse(baseEndpoint)
+		if err != nil {
+			return nil, err
+		}
+		q := parsedURL.Query()
+		q.Set("pageSize", "1000")
+		if apiKey != "" {
+			q.Set("key", apiKey)
+		}
+		if pageToken != "" {
+			q.Set("pageToken", pageToken)
+		}
+		parsedURL.RawQuery = q.Encode()
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsedURL.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", "application/json")
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return nil, &AuthError{
+				ProviderID: providerID,
+				StatusCode: resp.StatusCode,
+				Body:       strings.TrimSpace(string(bodyBytes)),
+			}
+		}
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+			return nil, &UnsupportedDiscoveryError{
+				ProviderID: providerID,
+				StatusCode: resp.StatusCode,
+			}
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("provider %q /models returned HTTP %d", providerID, resp.StatusCode)
+		}
+
+		var payload struct {
+			Models []struct {
+				ID                         string   `json:"id"`
+				Name                       string   `json:"name"`
+				SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
+			} `json:"models"`
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+			NextPageToken string `json:"nextPageToken"`
+		}
+		if err := json.Unmarshal(bodyBytes, &payload); err != nil {
+			return nil, &UnsupportedDiscoveryError{ProviderID: providerID, Reason: err.Error()}
+		}
+
+		for _, item := range payload.Models {
+			if len(item.SupportedGenerationMethods) > 0 && !supportsMethod(item.SupportedGenerationMethods, "generateContent") {
+				continue
+			}
+			rawID := item.ID
+			if rawID == "" {
+				rawID = item.Name
+			}
+			clean := strings.TrimPrefix(strings.TrimSpace(rawID), "models/")
+			if clean == "" || isNonChatGoogleModel(clean) || seen[clean] {
+				continue
+			}
+			seen[clean] = true
+			out = append(out, clean)
+		}
+		for _, item := range payload.Data {
+			clean := strings.TrimPrefix(strings.TrimSpace(item.ID), "models/")
+			if clean == "" || isNonChatGoogleModel(clean) || seen[clean] {
+				continue
+			}
+			seen[clean] = true
+			out = append(out, clean)
+		}
+
+		pageToken = strings.TrimSpace(payload.NextPageToken)
+		if pageToken == "" {
+			break
+		}
+	}
+
+	if len(out) == 0 {
+		return nil, &UnsupportedDiscoveryError{ProviderID: providerID, Reason: "no chat-capable models returned"}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func supportsMethod(methods []string, want string) bool {
+	for _, m := range methods {
+		if strings.EqualFold(strings.TrimSpace(m), want) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNonChatGoogleModel(id string) bool {
+	lower := strings.ToLower(strings.TrimSpace(id))
+	return lower == "aqa" ||
+		strings.Contains(lower, "embedding") ||
+		strings.HasPrefix(lower, "imagen-") ||
+		strings.HasPrefix(lower, "veo-") ||
+		strings.HasSuffix(lower, "-tts") ||
+		strings.Contains(lower, "-tts-")
 }
 
 func parseDiscoveredModels(raw []byte) ([]string, error) {

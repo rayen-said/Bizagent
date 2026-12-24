@@ -168,3 +168,40 @@ def test_universal_build_model_supports_arbitrary_openai_compatible_and_native_a
     assert isinstance(local_model, OpenAIChatModel)
     assert isinstance(local_model._provider, OpenAICompatibleProvider)
     assert local_name == "qwen2.5-coder"
+
+    # Single-attempt probe models (max_retries=0) construct cleanly for all adapters
+    assert isinstance(
+        build_model("google", "google", "gemini-2.5-flash", "AIza-probe", max_retries=0),
+        GoogleModel,
+    )
+    assert isinstance(
+        build_model("anthropic", "anthropic", "claude-3-5-haiku-latest", "sk-ant-probe", max_retries=0),
+        AnthropicModel,
+    )
+    assert isinstance(
+        build_model("groq", "openai_compatible", "llama-3.1-8b-instant", "gsk-probe", max_retries=0),
+        OpenAIChatModel,
+    )
+
+
+async def test_provider_connection_timeout_never_returns_empty_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from bizagent import router as router_mod
+
+    async def _slow_model_request(*_args: object, **_kwargs: object) -> object:
+        raise TimeoutError()
+
+    monkeypatch.setattr(router_mod, "model_request", _slow_model_request)
+    ok, _latency, model_name, err = await router_mod.test_provider_connection(
+        provider="google",
+        api_key="AIza-secret-should-not-leak",
+        model="gemini-4-helium",
+        timeout_sec=1.0,
+    )
+    assert ok is False
+    assert model_name == "gemini-4-helium"
+    assert err is not None and err.strip() != ""
+    assert "Timed out" in err
+    assert "gemini-4-helium" in err
+    assert "AIza-secret-should-not-leak" not in err

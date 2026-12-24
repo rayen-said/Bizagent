@@ -208,3 +208,52 @@ func TestOnboardSupportsUniversalProvidersAndLocalCustomWithoutKey(t *testing.T)
 		t.Fatal("expected non-nil manual model input form")
 	}
 }
+
+func TestOnboardEmptyDaemonConnectionErrorPrintsClearDiagnostic(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/config/credentials":
+			_, _ = w.Write([]byte(`{"configured":true,"provider_id":"google","provider":"google","adapter":"google","tier_fast_model":"gemini-4-helium","tier_reasoning_model":"gemini-4-neon"}`))
+		case "/v1/providers/test":
+			// Simulate older daemon returning TimeoutError with empty string error
+			_, _ = w.Write([]byte(`{"ok":false,"provider":"google","model":"gemini-4-helium","latency_ms":15000,"error":""}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	daemonClient, err := client.NewFromDescriptor(&client.DaemonDescriptor{
+		Transport: "tcp",
+		Endpoint:  srv.URL,
+		AuthToken: "tok",
+	})
+	if err != nil {
+		t.Fatalf("NewFromDescriptor: %v", err)
+	}
+
+	var out bytes.Buffer
+	res, err := RunNonInteractive(context.Background(), Options{
+		HomeDir:        t.TempDir(),
+		Provider:       "google",
+		APIKey:         "AIza-test-key",
+		FastModel:      "gemini-4-helium",
+		ReasoningModel: "gemini-4-neon",
+		Secrets:        config.NewMemorySecretStore(),
+		DaemonClient:   daemonClient,
+		Out:            &out,
+	})
+	if err != nil {
+		t.Fatalf("RunNonInteractive failed: %v", err)
+	}
+	if res.ConnectionOK {
+		t.Fatal("expected ConnectionOK == false")
+	}
+	if strings.TrimSpace(res.ConnectionError) == "" {
+		t.Fatal("expected non-empty fallback ConnectionError")
+	}
+	if !strings.Contains(out.String(), "probe timed out") || !strings.Contains(out.String(), "bizagent model set") {
+		t.Fatalf("expected clear diagnostic + model switch tip, got:\n%s", out.String())
+	}
+}

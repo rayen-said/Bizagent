@@ -79,4 +79,4 @@ def test_windows_installer_script_builds_cli_and_wrappers(tmp_path: Path) -> Non
         check=False,
     )
     assert ver.returncode == 0
-    assert any(v in ver.stdout for v in ("0.2.0", "0.1.0"))
+    assert any(v in ver.stdout for v in ("0.3.1", "0.3.0", "0.2.0", "0.1.0"))

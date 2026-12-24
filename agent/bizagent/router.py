@@ -10,8 +10,12 @@ from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlparse
 
+from anthropic import AsyncAnthropic
+from google.genai.types import HttpRetryOptions
+from openai import AsyncOpenAI
 from pydantic import BaseModel, Field, SecretStr, model_validator
-from pydantic_ai import Agent
+from pydantic_ai.direct import model_request
+from pydantic_ai.messages import ModelRequest
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.google import GoogleModel
@@ -19,6 +23,7 @@ from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
+from pydantic_ai.settings import ModelSettings
 
 ProviderName = str
 AdapterType = Literal["openai_compatible", "anthropic", "google"]
@@ -344,6 +349,8 @@ def build_model(
     model_id: str,
     api_key: str | None,
     base_url: str | None = None,
+    *,
+    max_retries: int | None = None,
 ) -> Model:
     """Universal PydanticAI model factory supporting native Anthropic/Google and any OpenAI-compatible provider."""
     norm_id = provider_id.strip().lower()
@@ -357,6 +364,16 @@ def build_model(
             or cleaned_url in ("https://api.anthropic.com", "https://api.anthropic.com/v1")
             else cleaned_url
         )
+        if max_retries is not None:
+            anth_client = AsyncAnthropic(
+                api_key=api_key,
+                base_url=custom_base,
+                max_retries=max_retries,
+            )
+            return AnthropicModel(
+                model_id,
+                provider=AnthropicProvider(anthropic_client=anth_client),
+            )
         return AnthropicModel(
             model_id,
             provider=AnthropicProvider(api_key=api_key, base_url=custom_base),
@@ -369,9 +386,18 @@ def build_model(
             or cleaned_url.startswith("https://generativelanguage.googleapis.com")
             else cleaned_url
         )
+        retry_opts = (
+            HttpRetryOptions(attempts=max(1, max_retries + 1))
+            if max_retries is not None
+            else None
+        )
         return GoogleModel(
             model_id,
-            provider=GoogleProvider(api_key=api_key, base_url=custom_base),
+            provider=GoogleProvider(
+                api_key=api_key,
+                base_url=custom_base,
+                retry_options=retry_opts,
+            ),
         )
 
     # Universal path: OpenAI, OpenRouter, Groq, DeepSeek, Mistral, Together, NVIDIA, Ollama, Custom
@@ -379,6 +405,18 @@ def build_model(
         resolved_base = normalize_ollama_base_url(cleaned_url)
     else:
         resolved_base = cleaned_url or DEFAULT_BASE_URLS.get(norm_id, DEFAULT_OPENAI_BASE_URL)
+
+    if max_retries is not None:
+        oai_client = AsyncOpenAI(
+            api_key=api_key or "not-needed",
+            base_url=resolved_base,
+            max_retries=max_retries,
+        )
+        provider = OpenAICompatibleProvider(
+            name=norm_id or "custom",
+            openai_client=oai_client,
+        )
+        return OpenAIChatModel(model_id, provider=provider)
 
     provider = OpenAICompatibleProvider(
         name=norm_id or "custom",
@@ -477,9 +515,9 @@ async def test_provider_connection(
     model: str | None = None,
     base_url: str | None = None,
     adapter: str | None = None,
-    timeout_sec: float = 15.0,
+    timeout_sec: float = 25.0,
 ) -> tuple[bool, int, str, str | None]:
-    """Run a lightweight BYOK connectivity probe for onboarding (POST /v1/providers/test)."""
+    """Run a lightweight single-attempt BYOK connectivity probe for onboarding (POST /v1/providers/test)."""
     started = time.perf_counter()
     norm_id = provider.strip().lower()
     defaults = DEFAULT_MODELS.get(norm_id)
@@ -492,11 +530,33 @@ async def test_provider_connection(
             base_url=base_url,
             tier_fast_model=resolved_model,
         )
-        llm_model, resolved_model = build_pydantic_model(creds, tier="tier_fast")
-        probe_agent = Agent(llm_model, instructions="Reply with OK.")
-        await asyncio.wait_for(probe_agent.run("ping"), timeout=timeout_sec)
+        resolved_model = creds.model_for_tier("tier_fast")
+        llm_model = build_model(
+            provider_id=creds.provider,
+            adapter=creds.adapter,
+            model_id=resolved_model,
+            api_key=creds.get_api_key(),
+            base_url=creds.base_url,
+            max_retries=0,
+        )
+        await asyncio.wait_for(
+            model_request(
+                llm_model,
+                [ModelRequest.user_text_prompt("Reply OK")],
+                model_settings=ModelSettings(max_tokens=64),
+            ),
+            timeout=timeout_sec,
+        )
         latency_ms = int((time.perf_counter() - started) * 1000)
         return True, latency_ms, resolved_model, None
     except Exception as exc:
         latency_ms = int((time.perf_counter() - started) * 1000)
-        return False, latency_ms, resolved_model, redact_secret(str(exc), api_key)
+        if isinstance(exc, TimeoutError):
+            raw_msg = (
+                f"Timed out after {timeout_sec:.0f}s probing model '{resolved_model}' "
+                "(the model may be rate-limited, quota-restricted, or slow to respond; "
+                "try switching models with 'bizagent model set' or '/model')."
+            )
+        else:
+            raw_msg = str(exc).strip() or f"{type(exc).__name__} while probing model '{resolved_model}'"
+        return False, latency_ms, resolved_model, redact_secret(raw_msg, api_key)
